@@ -199,7 +199,8 @@ Low-bit GGUFs, such as
 [ISTA-DASLab's GSQ-RCO files](https://huggingface.co/ISTA-DASLab/NemoChonk-Nano-95B-A7B-Preview-GSQ-RCO-GGUF)
 (`:IQ2_S`, about 41 GB), load with every weight as stored, on an M5 or later and on M1
 and M2. [Two 32 GB Macs](server.md#a-model-across-macs) hold that one with its
-predictor, its vision encoder and the whole 1M-token context.
+predictor, its vision encoder and the whole 1M-token context. They also hold
+`:IQ3_XXS`, with a Q8_0 projector and `--split-layers 22-39` on the stage.
 
 By default NemoChonk uses its built-in MTP predictor (`mtp_layers.0` or
 companion `mtp-*.gguf`). To draft with an external DFlash2 checkpoint instead

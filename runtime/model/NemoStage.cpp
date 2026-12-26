@@ -65,10 +65,11 @@ public:
       if (!split::readExact(fd_, payload.data(), payload.size())) return;
       std::vector<uint8_t> answer;
       if (failed_.empty()) {
-        const std::lock_guard lock(turn_);
+        std::unique_lock lock(turn_);
         try {
           if (h.op == split::kNemoPlan) plan(h, payload);
-          else if (h.op == split::kNemoImage) answer = model_.encodeStageImage(uint32_t(h.rows), uint32_t(h.back), payload);
+          else if (h.op == split::kNemoImage)
+            answer = model_.encodeStageImage(uint32_t(h.rows), uint32_t(h.back), payload, lock);
           else note(h);
         } catch (const std::exception &error) {
           fail(error.what());

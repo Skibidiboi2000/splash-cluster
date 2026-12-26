@@ -3856,7 +3856,8 @@ void NemoChonk::commitStage(uint32_t lane, uint32_t rows) {
   L.pending = 0;
 }
 
-std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t height, uint32_t width, std::span<const uint8_t> pixels) {
+std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t height, uint32_t width, std::span<const uint8_t> pixels,
+                                                 std::unique_lock<std::mutex> &turn) {
   const ops::ImageGrid grid{height, width};
   if (!impl_->encoder || !height || !width || height % 2 || width % 2 ||
       uint64_t{height} * width > impl_->encoder->maximumPatches() || pixels.size() != grid.pixelBytes(imagePatchPixels))
@@ -3867,7 +3868,9 @@ std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t height, uint32_t width
   const auto output = shared(impl_->backend, embeddings.size(), "image embeddings");
   CommandGraph graph;
   impl_->encoder->encode(graph, grid, input, output);
-  static_cast<void>(impl_->backend.submitCommandAsync(graph.command()).wait());
+  auto command = impl_->backend.submitCommandAsync(graph.command());
+  turn.unlock();
+  static_cast<void>(command.wait());
   std::memcpy(embeddings.data(), output.contents(), embeddings.size());
   return embeddings;
 }

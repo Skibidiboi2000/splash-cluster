@@ -98,7 +98,8 @@ void NemoChonk::clearPage(uint32_t) {}
 void NemoChonk::setShareConnection(int) {}
 ShareLink *NemoChonk::shareLink() const noexcept { return nullptr; }
 std::string NemoChonk::exchangeFailure() const { return {}; }
-std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t, uint32_t, std::span<const uint8_t> pixels) {
+std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t, uint32_t, std::span<const uint8_t> pixels,
+                                                 std::unique_lock<std::mutex> &) {
   return {pixels.begin(), pixels.end()};
 }
 

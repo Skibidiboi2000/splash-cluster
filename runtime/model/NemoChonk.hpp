@@ -14,6 +14,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -215,7 +216,10 @@ public:
   // The last `back` of `rows` rows' readouts.
   [[nodiscard]] std::span<const uint8_t> stageReadouts(uint32_t rows, uint32_t back) const;
   void commitStage(uint32_t lane, uint32_t rows);
-  [[nodiscard]] std::vector<uint8_t> encodeStageImage(uint32_t height, uint32_t width, std::span<const uint8_t> pixels);
+  // Gives `turn` up once the GPU has the image: a full one takes it 35 s on an M1 Pro, longer than the server waits for
+  // the stage's status.
+  [[nodiscard]] std::vector<uint8_t> encodeStageImage(uint32_t height, uint32_t width, std::span<const uint8_t> pixels,
+                                                      std::unique_lock<std::mutex> &turn);
 
 private:
   struct Impl;
