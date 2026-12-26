@@ -219,18 +219,20 @@ public:
     result.inputNorm = tensor("vision_encoder.ln_pre.weight", {width});
     for (size_t i = 0; i < result.blocks.size(); ++i) {
       const auto p = "vision_encoder.transformer.layers." + std::to_string(i) + ".";
-      auto attention = [&](const char *name) { return tensor(p + "attention." + name + ".weight", {width, width}); };
+      auto attention = [&](const char *name) {
+        return ops::DenseWeights{tensor(p + "attention." + name + ".weight", {width, width}), {}};
+      };
       result.blocks[i] = {tensor(p + "attention_norm.weight", {width}),
                           attention("wq"), attention("wk"), attention("wv"), attention("wo"),
                           tensor(p + "ffn_norm.weight", {width}),
-                          tensor(p + "feed_forward.w1.weight", {ff, width}),
-                          tensor(p + "feed_forward.w3.weight", {ff, width}),
-                          tensor(p + "feed_forward.w2.weight", {width, ff})};
+                          {tensor(p + "feed_forward.w1.weight", {ff, width}), {}},
+                          {tensor(p + "feed_forward.w3.weight", {ff, width}), {}},
+                          {tensor(p + "feed_forward.w2.weight", {width, ff}), {}}};
     }
     result.mergerNorm = tensor("pre_mm_projector_norm.weight", {width});
-    result.merge = tensor("patch_merger.merging_layer.weight", {width, width * 4});
-    result.adaptIn = tensor("vision_language_adapter.w_in.weight", {WIDE_WIDTH, width});
-    result.adaptOut = tensor("vision_language_adapter.w_out.weight", {WIDE_WIDTH, WIDE_WIDTH});
+    result.merge = {tensor("patch_merger.merging_layer.weight", {width, width * 4}), {}};
+    result.adaptIn = {tensor("vision_language_adapter.w_in.weight", {WIDE_WIDTH, width}), {}};
+    result.adaptOut = {tensor("vision_language_adapter.w_out.weight", {WIDE_WIDTH, WIDE_WIDTH}), {}};
     source_.checkUnchanged();
     return result;
   }
@@ -752,24 +754,34 @@ public:
     return lowBitExperts_ ? std::optional{NemoChonk::LowBitBytes{expertBytes_, trunkSaved_}} : std::nullopt;
   }
 
-  static ops::PixtralWeights loadVision(const GgufFile &visionFile, WeightImages *storage) {
-    checkPixtralGgufMetadata(visionFile);
+  // The tower of a loader whose target is a projector.
+  ops::PixtralWeights loadVision() {
+    checkPixtralGgufMetadata(target_);
     auto loadBf16 = [&](const std::string &name, std::initializer_list<uint64_t> dims, uint64_t elems) -> MetalBuffer {
-      const GgufTensor &t = visionFile.require(name);
+      const GgufTensor &t = target_.require(name);
       if (!ggufShapeMatches(t.dims, dims) ||
           (t.type != ggml::kBF16 && t.type != ggml::kF32 && t.type != ggml::kF16))
         throw WeightStoreError("unexpected Pixtral GGUF type or shape for " + name);
-      if (!storage) return {};
-      return storage->loadBuffer(name, elems * 2u, [&visionFile, t, elems](std::span<uint8_t> dst, const MetalBuffer &) {
+      countFixed(elems * 2u);
+      if (!storage_) return {};
+      return storage_->loadBuffer(name, elems * 2u, [&file = target_, t, elems](std::span<uint8_t> dst, const MetalBuffer &) {
         if (t.type == ggml::kBF16) {
-          readGgufRaw(visionFile, t, dst);
+          readGgufRaw(file, t, dst);
           return;
         }
         std::vector<uint8_t> raw(t.bytes);
-        readGgufRaw(visionFile, t, raw);
+        readGgufRaw(file, t, raw);
         convertRawToBf16(t.type, raw.data(), reinterpret_cast<uint16_t *>(dst.data()), 1u,
                          static_cast<uint32_t>(elems));
       });
+    };
+    auto matrix = [&](const std::string &name, uint32_t out, uint32_t in) -> ops::DenseWeights {
+      const GgufTensor &t = target_.require(name);
+      if (t.type != ggml::kQ8_0) return {loadBf16(name, {in, out}, uint64_t{out} * in), {}};
+      if (!ggufShapeMatches(t.dims, {in, out})) throw WeightStoreError("unexpected Pixtral GGUF shape for " + name);
+      const TextMatrix loaded = planeMatrix(target_, name, {{t, out, 0u}}, out, in);
+      if (!storage_) return {};
+      return {.weight = {}, .bias = {}, .quantized = loaded.planes->blocks().segments};
     };
     ops::PixtralWeights result;
     constexpr uint32_t w = ops::Pixtral::hidden, ff = ops::Pixtral::intermediate;
@@ -777,18 +789,18 @@ public:
     result.inputNorm = loadBf16("v.pre_ln.weight", {w}, w);
     for (size_t i = 0; i < result.blocks.size(); ++i) {
       const std::string p = "v.blk." + std::to_string(i) + ".";
-      auto attn = [&](const char *s) { return loadBf16(p + "attn_" + s + ".weight", {w, w}, uint64_t{w} * w); };
+      auto attn = [&](const char *s) { return matrix(p + "attn_" + s + ".weight", w, w); };
       result.blocks[i] = {loadBf16(p + "ln1.weight", {w}, w),
                           attn("q"), attn("k"), attn("v"), attn("out"),
                           loadBf16(p + "ln2.weight", {w}, w),
-                          loadBf16(p + "ffn_gate.weight", {w, ff}, uint64_t{ff} * w),
-                          loadBf16(p + "ffn_up.weight", {w, ff}, uint64_t{ff} * w),
-                          loadBf16(p + "ffn_down.weight", {ff, w}, uint64_t{w} * ff)};
+                          matrix(p + "ffn_gate.weight", ff, w),
+                          matrix(p + "ffn_up.weight", ff, w),
+                          matrix(p + "ffn_down.weight", w, ff)};
     }
     result.mergerNorm = loadBf16("mm.input_norm.weight", {w}, w);
-    result.merge = loadBf16("mm.patch_merger.weight", {w * 4u, w}, uint64_t{w} * w * 4u);
-    result.adaptIn = loadBf16("mm.1.weight", {w, WIDE_WIDTH}, uint64_t{WIDE_WIDTH} * w);
-    result.adaptOut = loadBf16("mm.2.weight", {WIDE_WIDTH, WIDE_WIDTH}, uint64_t{WIDE_WIDTH} * WIDE_WIDTH);
+    result.merge = matrix("mm.patch_merger.weight", w, w * 4u);
+    result.adaptIn = matrix("mm.1.weight", WIDE_WIDTH, w);
+    result.adaptOut = matrix("mm.2.weight", WIDE_WIDTH, WIDE_WIDTH);
     return result;
   }
 
@@ -1639,7 +1651,7 @@ void NemoChonk::inspectGguf(const std::filesystem::path &targetHeaders, bool vis
 void NemoChonk::inspectVisionGguf(const std::filesystem::path &visionDirectory, SourceContents contents) {
   const auto path = visionDirectory / "mmproj.gguf";
   const OpenGguf vision(std::vector<std::filesystem::path>{path}, contents);
-  GgufLoader::loadVision(vision.file(), nullptr);
+  GgufLoader(vision.file(), nullptr, nullptr).loadVision();
   if (contents == SourceContents::Files) vision.checkUnchanged();
 }
 
@@ -1844,9 +1856,9 @@ struct NemoChonk::Impl final {
       if (imagePatches && part.encodes()) {
         const auto mmprojPath = directory.parent_path() / "vision/mmproj.gguf";
         ggufVision = std::make_shared<OpenGguf>(std::vector<std::filesystem::path>{mmprojPath});
-        GgufLoader::loadVision(ggufVision->file(), nullptr);
-        encoder = std::make_unique<ops::Pixtral>(backend, GgufLoader::loadVision(ggufVision->file(), &storage),
-                                                 imagePatches);
+        GgufLoader(ggufVision->file(), nullptr, nullptr).loadVision();
+        encoder = std::make_unique<ops::Pixtral>(
+            backend, GgufLoader(ggufVision->file(), nullptr, &storage, &backend).loadVision(), imagePatches);
       }
       if (expertStreaming.memoryBytes > 0) {
         std::vector<std::vector<LatentExpertSource>> streamSources;
@@ -3882,8 +3894,14 @@ uint64_t NemoChonk::partBytes(const std::filesystem::path &directory, const Nemo
   loader.load(&predictor, part);
   uint64_t sparse = predictor, delta = 0;
   for (uint32_t b = part.first; b < part.end; ++b) ++(kGgufBlocks[b].sparse ? sparse : delta);
-  const uint64_t vision =
-      imagePatches && part.encodes() ? (3200ULL << 20) + ops::Pixtral::plannedArenaBytes(imagePatches) : 0ULL;
+  uint64_t vision = 0;
+  if (imagePatches && part.encodes()) {
+    const OpenGguf tower(std::vector<std::filesystem::path>{directory.parent_path() / "vision/mmproj.gguf"},
+                         SourceContents::Headers);
+    GgufLoader towerLoader(tower.file(), nullptr, nullptr);
+    towerLoader.loadVision();
+    vision = towerLoader.loadedBytes() + ops::Pixtral::plannedArenaBytes(imagePatches);
+  }
   // Past a chunk's own scratch: the scores of a long context's keys, and what a lane's verification takes on the head.
   const uint64_t workspace = ((part.lends ? 1312ULL : 1280ULL) << 20) + uint64_t{64} * context * 4 +
                              (part.head() ? lanes * (24ULL << 20) : 0ULL);

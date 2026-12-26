@@ -192,7 +192,8 @@ FAMILIES = (
         TEKKEN,
         SamplingDefaults(temperature=0.0, top_p=1.0, top_k=0),
         image_format=PIXTRAL_IMAGES,
-        projectors=("BF16", "F16"),
+        # Q8_0 first: beside this model the tower's 1.5 GB less decide whether two 32 GB Macs hold it.
+        projectors=("Q8_0", "BF16", "F16"),
         projector_type=gguf.PIXTRAL_PROJECTOR,
         text_fallback=True,
     ),

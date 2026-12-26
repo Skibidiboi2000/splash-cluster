@@ -462,6 +462,11 @@ int main(int argc, char **argv) {
           project(rows, 128, 128, epilogue, true);
           project(rows, 384, 1024, epilogue, true);
         }
+      // Pixtral's, whose rows take each of Apple7/8's tiles.
+      for (const uint32_t rows : {8U, 100U, 400U, 3600U}) {
+        project(rows, 2048, 6144, DenseEpilogue::None, true);
+        project(rows, 3072, 2048, DenseEpilogue::GeluTanh, true);
+      }
       // Muse Glimmer 1.5's Q4_1 projections.
       for (const DenseEpilogue epilogue : kEpilogues)
         for (const uint32_t rows : {1U, 31U, 64U, 1000U, 2049U}) {

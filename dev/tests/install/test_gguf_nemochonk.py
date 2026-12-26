@@ -323,11 +323,11 @@ def pixtral_tensors(weight_kind="BF16"):
         (
             "v.patch_embd.weight",
             [14, 14, 3, 2048],
-            f32 if weight_kind == "BF16" else wk,
+            wk if weight_kind == "F16" else f32,
         ),
         ("v.pre_ln.weight", [2048], f32),
         ("mm.input_norm.weight", [2048], f32),
-        ("mm.patch_merger.weight", [8192, 2048], f32 if weight_kind == "BF16" else wk),
+        ("mm.patch_merger.weight", [8192, 2048], wk if weight_kind == "F16" else f32),
         ("mm.1.weight", [2048, 3072], wk),
         ("mm.2.weight", [3072, 3072], wk),
         ("v.token_embd.img_break", [3072], f32),
@@ -426,9 +426,10 @@ class NemoChonkGgufTests(unittest.TestCase):
             upstream._validate_processor(bad, family)
 
     def test_engine_model_check_and_vision_check_bf16_and_q8(self):
-        for label, kind, want_quantizable in (
-            ("UD-Q8_K_XL", "BF16", True),
-            ("UD-Q4_K_XL", "Q8_0", False),
+        for label, kind, want_quantizable, mmproj_kind in (
+            ("UD-Q8_K_XL", "BF16", True, "BF16"),
+            ("UD-Q4_K_XL", "Q8_0", False, "F16"),
+            ("IQ3_XXS", "Q8_0", False, "Q8_0"),
         ):
             case_dir = self.root / label
             target_dir = case_dir / "target"
@@ -448,7 +449,6 @@ class NemoChonkGgufTests(unittest.TestCase):
                 {"general.architecture": "nemochonk"},
                 nemochonk_mtp_tensors(kind, pad4=(kind == "Q8_0")),
             )
-            mmproj_kind = "BF16" if kind == "BF16" else "F16"
             mmproj_file = write_target(
                 vision_dir / "mmproj.gguf",
                 pixtral_metadata(),

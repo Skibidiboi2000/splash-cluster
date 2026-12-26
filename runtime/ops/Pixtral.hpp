@@ -1,20 +1,26 @@
 #pragma once
 
 #include "ops/DenseAttention.hpp"
+#include "ops/DenseLinear.hpp"
 #include "ops/Vision.hpp"
 
 #include <array>
 
 namespace splash::ops {
 
+// Its matrices are bf16 or Q8_0 planes, without biases.
 struct PixtralBlock final {
-  metal::MetalBuffer attentionNorm, q, k, v, out, ffnNorm, gate, up, down;
+  metal::MetalBuffer attentionNorm;
+  DenseWeights q, k, v, out;
+  metal::MetalBuffer ffnNorm;
+  DenseWeights gate, up, down;
 };
 
 struct PixtralWeights final {
   metal::MetalBuffer patches, inputNorm;
   std::array<PixtralBlock, 30> blocks;
-  metal::MetalBuffer mergerNorm, merge, adaptIn, adaptOut;
+  metal::MetalBuffer mergerNorm;
+  DenseWeights merge, adaptIn, adaptOut;
 };
 
 class Pixtral final : public ImageEncoder {

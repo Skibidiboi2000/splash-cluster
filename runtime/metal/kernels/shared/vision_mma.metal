@@ -3,6 +3,7 @@
 
 #include "metal/abi/DenseAttention.h"
 #include "metal/abi/DenseLinear.h"
+#include "metal/abi/QuantFormat.h"
 #include "metal/kernels/common/activation.h"
 #include "metal/kernels/common/sgmatrix.h"
 #include <metal_stdlib>
@@ -38,13 +39,16 @@ __attribute__((always_inline)) inline float widen(uint2 w, uint e) {
 // and walks K 32 inputs at a time. K order within a block: B row fm at step j
 // is input 4 fm + j, so lane (fm, fn) reads one 8-byte run of each of its two
 // rows; A column fn at step j is input 4 fn + j, one 16-byte run of its
-// weight row for both columns fn and fn + 1.
+// weight row for both columns fn and fn + 1. Q8_0's planes (Q80: its
+// codes for `weights`) keep inputs 2 fn.. and 16 + 2 fn.. of a block side by
+// side: there those are the two columns', and B's rows follow.
 template <ushort TileM, ushort TileN, Activation Act, bool AddResidual, typename Output, bool Scaled = false,
-          uint Inputs = 0, uint Outputs = 0>
+          uint Inputs = 0, uint Outputs = 0, bool Q80 = false>
 inline void gemm(device const bfloat *input, device const bfloat *weights,
                  device const bfloat *bias, device Output *output,
                  constant DenseLinearParams &p, uint2 tg,
-                 uint sg, uint lane, device const bfloat *scale = nullptr) {
+                 uint sg, uint lane, device const bfloat *scale = nullptr,
+                 device const half *scales = nullptr) {
   const uint N = Outputs ? Outputs : p.output_size, K = Inputs ? Inputs : p.input_size;
   constexpr uint FM = TileM < 32 ? TileM / 8 : 4;
   constexpr uint FN = 4, SGN = TileN / (FN * 8);
@@ -53,7 +57,7 @@ inline void gemm(device const bfloat *input, device const bfloat *weights,
   const uint fm = l.fm, fn = l.fn;
   const uint row0 = tg.x * TileM + (sg / SGN) * FM * 8 + fn;
   const uint col0 = tg.y * TileN + (sg % SGN) * FN * 8 + fm;
-  device const bfloat *x = input + ulong(row0) * K + 4 * fm;
+  device const bfloat *x = input + ulong(row0) * K + 4 * (Q80 ? (fm >> 1) + 4 * (fm & 1) : fm);
   device const bfloat *w = weights + ulong(col0) * K + 4 * fn;
 
   float2 acc[FN][FM];
@@ -70,9 +74,18 @@ inline void gemm(device const bfloat *input, device const bfloat *weights,
 #pragma unroll
       for (uint e = 0; e < 2; ++e)
         xv[j][e] = *reinterpret_cast<device const uint2 *>(x + ulong(8 * j + e) * K + k);
+    float unit[FN];
 #pragma unroll
-    for (uint i = 0; i < FN; ++i)
-      wv[i] = *reinterpret_cast<device const uint4 *>(w + ulong(8 * i) * K + k);
+    for (uint i = 0; i < FN; ++i) {
+      if constexpr (Q80) {
+        const ulong record = quant_tile_index(col0 + 8 * i, k / 32, K / 32);
+        device const uchar *codes = reinterpret_cast<device const uchar *>(weights) + record * 32 + 4 * fn;
+        wv[i] = uint4(*reinterpret_cast<device const uint2 *>(codes), 0, 0);
+        unit[i] = float(scales[record]);
+      } else {
+        wv[i] = *reinterpret_cast<device const uint4 *>(w + ulong(8 * i) * K + k);
+      }
+    }
 #pragma unroll
     for (uint s = 0; s < 4; ++s) {
       float2 b[FM];
@@ -80,7 +93,9 @@ inline void gemm(device const bfloat *input, device const bfloat *weights,
       for (uint j = 0; j < FM; ++j) b[j] = float2(widen(xv[j][0], s), widen(xv[j][1], s));
 #pragma unroll
       for (uint i = 0; i < FN; ++i) {
-        const float2 a(widen(wv[i].xy, s), widen(wv[i].zw, s));
+        float2 a;
+        if constexpr (Q80) a = float2(as_type<char4>(wv[i].x)[s], as_type<char4>(wv[i].y)[s]) * unit[i];
+        else a = float2(widen(wv[i].xy, s), widen(wv[i].zw, s));
 #pragma unroll
         for (uint j = 0; j < FM; ++j) mma(acc[i][j], a, b[j]);
       }
@@ -280,6 +295,35 @@ DENSE_MMA_GEMM(dense_linear_mma_inkling_ffn_up, 64, 128, GeluErf, false, bfloat,
 template [[host_name("dense_linear_mma_inkling_ffn_down_scaled_residual")]] kernel DenseScaledKernel
     dense_mma_scaled_residual<32, 256, 4096, 1024>;
 #undef DENSE_MMA_GEMM
+
+// Q8_0 planes, bound as gguf_prefill_q80_dense's.
+template <ushort Rows, ushort Columns, vision_mma::Activation Act, bool Residual, typename Output, bool Scaled>
+kernel void dense_mma_q80(device bfloat *input [[buffer(0)]], device bfloat *codes [[buffer(1)]],
+                          device half *scales [[buffer(3)]], device Output *output [[buffer(4)]],
+                          device bfloat *bias [[buffer(5)]], device bfloat *scale [[buffer(6)]],
+                          constant DenseLinearParams &params [[buffer(7)]], uint2 tg [[threadgroup_position_in_grid]],
+                          uint sg [[simdgroup_index_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {
+  vision_mma::gemm<Rows, Columns, Act, Residual, Output, Scaled, 0, 0, true>(input, codes, bias, output, params, tg, sg,
+                                                                             lane, scale, scales);
+}
+template <typename Output>
+using DenseQ80Kernel = void(device bfloat *, device bfloat *, device half *, device Output *, device bfloat *,
+                            device bfloat *, constant DenseLinearParams &, uint2, uint, uint);
+#define DENSE_MMA_Q80(name, rows, columns, suffix, activation, residual, output, scaled) \
+  template [[host_name("gguf_prefill_q80_dense_mma_" #name suffix)]] kernel DenseQ80Kernel<output> \
+      dense_mma_q80<rows, columns, vision_mma::activation, residual, output, scaled>;
+#define DENSE_MMA_Q80_TILE(name, rows, columns) \
+  DENSE_MMA_Q80(name, rows, columns, "", None, false, bfloat, false) \
+  DENSE_MMA_Q80(name, rows, columns, "_gelu_tanh", GeluTanh, false, bfloat, false) \
+  DENSE_MMA_Q80(name, rows, columns, "_gelu_erf", GeluErf, false, bfloat, false) \
+  DENSE_MMA_Q80(name, rows, columns, "_residual", None, true, float, false) \
+  DENSE_MMA_Q80(name, rows, columns, "_scaled_residual", None, true, float, true)
+DENSE_MMA_Q80_TILE(m8n64, 8, 64)
+DENSE_MMA_Q80_TILE(m16n64, 16, 64)
+DENSE_MMA_Q80_TILE(m64n128, 64, 128)
+DENSE_MMA_Q80_TILE(m32n256, 32, 256)
+#undef DENSE_MMA_Q80_TILE
+#undef DENSE_MMA_Q80
 
 template <uint Dimensions, uint Keys = 32>
 kernel void dense_attention_mma(device bfloat *queries [[buffer(0)]],

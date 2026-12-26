@@ -61,9 +61,9 @@ void Pixtral::encode(CommandGraph &graph, ImageGrid grid, const MetalBuffer &pix
     requireBytes(scale, hidden * 2, "Pixtral RMS scale");
     graph.add("pixtral_norm", {input, scale, out}, {rows, 1, 1});
   };
-  auto project = [&](MetalBuffer x, MetalBuffer weight, MetalBuffer out, uint32_t inputs, uint32_t outputs,
+  auto project = [&](MetalBuffer x, DenseWeights matrix, MetalBuffer out, uint32_t inputs, uint32_t outputs,
                      uint32_t count, DenseEpilogue epilogue = DenseEpilogue::None) {
-    const DenseWeights matrix{weight, zeros_};
+    matrix.bias = zeros_;
     DenseLinear::requireWeights(matrix, outputs, inputs, "Pixtral projection");
     linear_.add(graph, matrix, outputs, inputs, x, out, count, epilogue);
   };

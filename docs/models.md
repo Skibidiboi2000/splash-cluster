@@ -186,7 +186,7 @@ experts). Native Mistral checkpoints need `params.json`, `tekken.json` and all
 four `consolidated-*.safetensors` shards. GGUF installs automatically derive
 Tekken v15 tokenization from the GGUF header and pair companion `mtp-*.gguf`
 predictors (optional; direct target decode runs when absent) and `mmproj-*.gguf`
-Pixtral vision projectors (`BF16` preferred over `F16`).
+Pixtral vision projectors (`Q8_0` preferred over `BF16`, then `F16`).
 
 ```sh
 ./splash serve --model mistralai/NemoChonk-Nano-95B-A7B-Preview \

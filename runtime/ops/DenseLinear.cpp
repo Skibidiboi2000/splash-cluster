@@ -7,6 +7,7 @@
 
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 
 namespace splash::ops {
@@ -100,6 +101,25 @@ void addFloat(metal::CommandGraph &graph, const KernelCalibration &calibration, 
         graph.alternate(std::string(other->name) + epilogueSuffix(c.epilogue));
 }
 
+// Q8_0's planes on Apple7/8 run bf16's tiles, in kernels of their own.
+std::string q80PipelineOf(const DenseTile &tile, DenseEpilogue epilogue) {
+  return "gguf_prefill_q80_dense" + std::string(tile.name).substr(std::string_view("dense_linear").size()) +
+         epilogueSuffix(epilogue);
+}
+
+void addQ80(metal::CommandGraph &graph, const KernelCalibration &calibration, const QuantizedSegment &q,
+            const Columns &c) {
+  const DenseTile &tile = tileOf(calibration, c.rows, q.outputSize, c.inputSize);
+  graph.add(q80PipelineOf(tile, c.epilogue),
+            {c.input, q.plane0, q.plane1Slot(), q.meta, c.output, c.bias, c.scale ? c.scale : c.bias},
+            DenseLinearParams{c.rows, c.outputSize, c.inputSize, 0},
+            {(c.rows + tile.rows - 1) / tile.rows, q.outputSize / tile.columns, 1}, {tile.simdgroups * 32, 1, 1});
+  if (!graph.preparesAlternates()) return;
+  for (const DenseTile *other : {&kMmaSmall, &kMmaMedium, &kMma, &kMmaWide})
+    if (other != &tile && (other != &kMmaWide || (c.inputSize >= kMmaWideInputs && q.outputSize % kMmaWide.columns == 0)))
+      graph.alternate(q80PipelineOf(*other, c.epilogue));
+}
+
 void addPlanes(metal::CommandGraph &graph, const std::string &name, const QuantizedSegment &q, const Columns &c) {
   const uint32_t groups = gguf_prefill_groups(c.rows, gguf_prefill_most_whole_groups(c.rows));
   graph.add(name, {c.input, q.plane0, q.plane1Slot(), q.meta, c.output, c.bias, c.scale ? c.scale : c.bias},
@@ -116,6 +136,8 @@ std::string DenseLinear::kernel(uint32_t rows, uint32_t outputSize, uint32_t inp
                                 uint32_t format) const {
   if (format == QuantizedSegment::kFloat32)
     return pipelineOf(tileOf(calibration_, rows, outputSize, inputSize), outputSize, inputSize, epilogue);
+  if (format == GGUF_FMT_Q80 && calibration_.simdgroupMma)
+    return q80PipelineOf(tileOf(calibration_, rows, outputSize, inputSize), epilogue);
   return std::string("gguf_prefill_") + kQuantFormats[format].name + "_dense" + epilogueSuffix(epilogue);
 }
 
@@ -172,6 +194,7 @@ void DenseLinear::add(metal::CommandGraph &graph, const DenseWeights &weights, u
                           rows,
                           epilogue};
     if (tensor.isFloat()) addFloat(graph, calibration_, tensor.plane0, tensor.outputSize, columns);
+    else if (tensor.formatId == GGUF_FMT_Q80 && calibration_.simdgroupMma) addQ80(graph, calibration_, tensor, columns);
     else addPlanes(graph, kernel(rows, tensor.outputSize, inputSize, epilogue, tensor.formatId), tensor, columns);
     column += tensor.outputSize;
   }
