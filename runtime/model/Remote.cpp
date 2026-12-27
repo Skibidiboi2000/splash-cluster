@@ -3,6 +3,7 @@
 #include "AwakeClock.hpp"
 
 #include <netdb.h>
+#include <poll.h>
 
 #include <chrono>
 #include <cstring>
@@ -22,6 +23,9 @@ constexpr int kOpenSeconds = 60;
 // How long the stage may take to let the second connection in: longer than it
 // waits for it (kShareDoorSeconds).
 constexpr int kDoorSeconds = 15;
+// An answer this late has the kernel's probes find a stage that lost its power or
+// its cable, within about ten seconds more: a busy one still answers those.
+constexpr int kLateMilliseconds = 5000;
 
 constexpr const char *kEnded = "the stage stopped answering (the connection ended)";
 constexpr const char *kFailed = "the stage stopped answering (the connection failed)";
@@ -163,9 +167,18 @@ bool SocketRemote::lose(std::string why, bool ended) {
   return false;
 }
 
+bool SocketRemote::awaitHeader(split::Header *header) {
+  pollfd wait{fd_, POLLIN, 0};
+  const bool late = ::poll(&wait, 1, kLateMilliseconds) == 0;
+  if (late) split::allowProbes(fd_, split::kAwaitedProbes);
+  const bool came = split::readHeader(fd_, header);
+  if (late) split::allowProbes(fd_, split::kIdleProbes);
+  return came;
+}
+
 bool SocketRemote::answered(uint32_t id, const char *failure, uint64_t *bytes) {
   split::Header answer;
-  if (!split::readHeader(fd_, &answer)) return lose(kEnded);
+  if (!awaitHeader(&answer)) return lose(kEnded);
   if (answer.id != id) return lose("the stage answered a message that was not sent");
   if (answer.flags & split::kFail) {
     std::string text(size_t(answer.bytes), '\0');
@@ -275,7 +288,7 @@ bool SocketRemote::control(split::Op op, int seq, uint32_t pos, uint32_t a) {
   h.a = int(a);
   if (!split::writeMessage(fd_, h, nullptr, 0)) return lose(kFailed);
   split::Header answer;
-  if (!split::readHeader(fd_, &answer)) return lose(kEnded);
+  if (!awaitHeader(&answer)) return lose(kEnded);
   if (answer.id != h.id) return lose("the stage answered a message that was not sent");
   // The stage answers in order: a payload left unread would be the next header.
   std::vector<uint8_t> drop(size_t(answer.bytes));

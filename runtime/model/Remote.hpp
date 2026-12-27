@@ -200,6 +200,8 @@ private:
   bool note(split::Op op, int seq, uint32_t pos, uint32_t a, uint32_t b, std::span<const std::byte> payload);
   // Sends a pass after the notes left.
   bool send(const RemotePass &pass, uint16_t flags, uint32_t *id);
+  // The next answer's header; a stage that lost its power meanwhile is found in about fifteen seconds.
+  bool awaitHeader(split::Header *header);
   // Reads the answer to message `id` up to its payload, whose size it gives;
   // a failed one's payload is the reason, which loses the stage.
   bool answered(uint32_t id, const char *failure, uint64_t *bytes);

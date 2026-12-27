@@ -8,6 +8,7 @@
 #include "model/StagePages.hpp"
 
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -665,11 +666,45 @@ void nemoLink() {
   expect(seen[11].words() == std::vector<uint32_t>{1, 5, 1, 0, 3, 0}, "a plan of the same pages names none");
 }
 
+// An idle connection outlasts a Mac that sleeps. While an answer is late, the kernel's probes watch the other end closely.
+void patience() {
+  sockaddr_in address{};
+  const int listener = listenHere(&address);
+  const auto probes = [](int fd) {
+    int count = 0;
+    socklen_t length = sizeof count;
+    ::getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, &length);
+    return count;
+  };
+  const int fd = dialHere(ntohs(address.sin_port));
+  split::tune(fd, 0);
+  expect(probes(fd) == split::kIdleProbes, "an idle connection gives up on a sleeping Mac");
+  std::atomic<int> late{0};
+  std::thread stage([&, other = ::accept(listener, nullptr, nullptr)] {
+    Message message;
+    if (receive(other, &message)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5500));
+      late = probes(fd);
+      answer(other, message);
+    }
+    ::close(other);
+  });
+  {
+    SocketRemote remote(fd);
+    expect(remote.rewind(1, 0), "a late answer lost the stage");
+    expect(late == split::kAwaitedProbes, "a late answer is not watched");
+    expect(probes(fd) == split::kIdleProbes, "the connection stays impatient after a late answer");
+  }
+  stage.join();
+  ::close(listener);
+}
+
 } // namespace
 
 int main() {
   opens();
   shares();
+  patience();
   passes();
   layouts();
   badAnswers();

@@ -129,9 +129,19 @@ struct ImageRows {
 };
 static_assert(sizeof(ImageRows) == 20, "an image's rows are five words");
 
-// A split's connection, on either end: small messages go at once, and a Mac
-// that lost its power or its cable is found in about ten seconds, while a busy
-// one still answers the kernel's probes. A message waits `seconds` at most.
+// How many of the kernel's probes, two seconds apart, may go without an answer.
+// Two idle Macs sleep, and wake for upkeep minutes apart: each finds the other
+// silent, which does not end their connection for a week. One that started again
+// or whose engine ended answers that it knows none, which does.
+inline constexpr int kIdleProbes = 7 * 24 * 3600 / 2;
+inline constexpr int kAwaitedProbes = 3;
+inline void allowProbes(int fd, int unanswered) {
+  ::setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &unanswered, sizeof unanswered);
+}
+
+// A split's connection, on either end: small messages go at once, and one that
+// the other Mac does not take in ten seconds ends it. A message waits `seconds`
+// at most.
 inline void tune(int fd, int seconds) {
   const auto set = [fd](int level, int option, int value) { ::setsockopt(fd, level, option, &value, sizeof value); };
   set(IPPROTO_TCP, TCP_NODELAY, 1);
@@ -139,7 +149,7 @@ inline void tune(int fd, int seconds) {
   set(SOL_SOCKET, SO_KEEPALIVE, 1);
   set(IPPROTO_TCP, TCP_KEEPALIVE, 4);
   set(IPPROTO_TCP, TCP_KEEPINTVL, 2);
-  set(IPPROTO_TCP, TCP_KEEPCNT, 3);
+  allowProbes(fd, kIdleProbes);
   set(IPPROTO_TCP, TCP_RXT_CONNDROPTIME, 10);
   const timeval timeout{.tv_sec = seconds, .tv_usec = 0};
   ::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof timeout);
