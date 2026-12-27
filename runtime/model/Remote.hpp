@@ -212,6 +212,7 @@ private:
   bool readCaptures(const RemotePass::Captures &captures);
 
   int fd_ = -1, shareFd_ = -1;
+  split::PathWatch path_;
   uint32_t pages_ = 0;
   bool refused_ = false;
   mutable std::mutex mutex_;

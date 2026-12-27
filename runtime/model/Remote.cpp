@@ -337,6 +337,7 @@ bool SocketRemote::hear(uint32_t id, void *data, size_t bytes) {
 
 bool SocketRemote::sendLeft() {
   if (isLost() || fd_ < 0) return false;
+  path_.ready(fd_);
   std::vector<uint8_t> notes;
   {
     const std::lock_guard lock(leftMutex_);

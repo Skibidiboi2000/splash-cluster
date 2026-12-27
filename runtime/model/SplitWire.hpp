@@ -156,6 +156,41 @@ inline void tune(int fd, int seconds) {
   ::setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof timeout);
 }
 
+// Whether this Mac reaches the other end of `fd`, asked with an empty datagram.
+[[nodiscard]] inline bool reaches(int fd) {
+  sockaddr_storage peer{};
+  socklen_t length = sizeof peer;
+  if (::getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &length) != 0 ||
+      (peer.ss_family != AF_INET && peer.ss_family != AF_INET6))
+    return true;
+  const int asked = ::socket(peer.ss_family, SOCK_DGRAM, 0);
+  if (asked < 0) return true;
+  const bool sent = ::connect(asked, reinterpret_cast<const sockaddr *>(&peer), length) == 0 && ::send(asked, "", 0, 0) == 0;
+  const int why = errno;
+  ::close(asked);
+  return sent || (why != EHOSTDOWN && why != EHOSTUNREACH && why != ENETDOWN && why != ENETUNREACH && why != EADDRNOTAVAIL);
+}
+
+// Before an end's first message after a rest. A Mac that woke for upkeep while
+// the other slept takes that one for down, and still does for up to twenty
+// seconds of its own time once both are awake. A message then fails though the
+// kernel keeps it and sends it later: it can be neither given up nor sent again.
+class PathWatch final {
+public:
+  void ready(int fd) {
+    constexpr uint64_t second = 1'000'000'000;
+    // Counts the time asleep.
+    const auto now = [] { return ::clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW); };
+    const uint64_t rested = now();
+    if (rested - last_ > second)
+      while (!reaches(fd) && now() - rested < 30 * second) ::usleep(20'000);
+    last_ = now();
+  }
+
+private:
+  uint64_t last_ = 0;
+};
+
 // A hello or its answer: the values either end wrote after their keys in a JSON
 // object (server/stage.py), none where there is none.
 struct Hello final {

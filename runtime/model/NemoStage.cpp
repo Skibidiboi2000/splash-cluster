@@ -56,7 +56,9 @@ public:
 
   void serve() {
     split::Header h;
+    split::PathWatch path;
     while (split::readHeader(fd_, &h)) {
+      path.ready(fd_);
       if (h.op == split::kNemoRows) {
         if (!runRows(h)) return;
         continue;

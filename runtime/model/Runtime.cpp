@@ -5545,10 +5545,12 @@ void Runtime::serveStage(int fd, std::mutex &turn) {
   split::tune(fd, 0);
   // Whether the head's next message comes, after every part of a decode step
   // it asks for before (askShared); a message that came goes first.
+  split::PathWatch path;
   const auto messageComes = [&] {
     while (const ShareLink *link = impl_->targetModel->shareLink()) {
       pollfd waits[]{{fd, POLLIN, 0}, {link->descriptor(), POLLIN, 0}};
       if (::poll(waits, 2, -1) < 0 && errno != EINTR) return false;
+      path.ready(fd);
       if (waits[0].revents) return true;
       if (!waits[1].revents) continue;
       const std::lock_guard lock(turn);
@@ -5567,6 +5569,7 @@ void Runtime::serveStage(int fd, std::mutex &turn) {
   std::string failed;
   split::Header h;
   while (messageComes() && split::readHeader(fd, &h)) {
+    path.ready(fd);
     payload.resize(size_t(h.bytes));
     if (!split::readExact(fd, payload.data(), payload.size())) return;
     answer.clear();

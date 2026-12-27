@@ -679,6 +679,7 @@ void patience() {
   const int fd = dialHere(ntohs(address.sin_port));
   split::tune(fd, 0);
   expect(probes(fd) == split::kIdleProbes, "an idle connection gives up on a sleeping Mac");
+  expect(split::reaches(fd), "this Mac does not reach itself");
   std::atomic<int> late{0};
   std::thread stage([&, other = ::accept(listener, nullptr, nullptr)] {
     Message message;
