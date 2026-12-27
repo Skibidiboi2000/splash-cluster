@@ -33,6 +33,8 @@ constexpr uint32_t kChunkRows = 4, kValues = 256, kLanes = 2, kImagePatches = 64
 constexpr size_t kRowBytes = kValues * 2;
 // The chunk of the next command whose host step fails.
 std::optional<size_t> failingChunk;
+// The rows of its step after which the last state was kept.
+std::atomic<uint32_t> capturedRows{0};
 } // namespace
 
 namespace splash::model {
@@ -91,7 +93,10 @@ void NemoChonk::commitStage(uint32_t lane, uint32_t rows) {
   impl_->notes += "c" + std::to_string(lane) + std::to_string(rows);
 }
 uint64_t NemoChonk::snapshotBytes() const noexcept { return 8; }
-std::shared_ptr<const NemoStageLink::State> NemoChonk::captureState(uint32_t, std::span<uint8_t>) const { return {}; }
+std::shared_ptr<const NemoStageLink::State> NemoChonk::captureState(uint32_t, std::span<uint8_t>, uint32_t rows) const {
+  capturedRows = rows;
+  return {};
+}
 void NemoChonk::restoreState(uint32_t, uint32_t, std::span<const uint8_t>, const NemoStageLink::State *, bool) {}
 void NemoChonk::copyPage(uint32_t, uint32_t) {}
 void NemoChonk::clearPage(uint32_t) {}
@@ -208,7 +213,10 @@ void testPromptsAndSteps(const Stage &stage) {
     const std::array lanes{NemoStageLink::Lane{1, round * 3, 3, true, kPages}};
     head->plan(lanes, false);
     require(head->send(3, 2, rowsOf(3, 90 + round)) && answered(*head, 3, 2, 90 + round), "a step came back wrong");
+    static_cast<void>(head->capture(1, 1 + round % 2));
     head->commit(1, 2);
+    prompt(*head, 14 * round);
+    require(capturedRows == 1 + round % 2, "a state was kept after other rows than its head's");
   }
   const std::vector<uint8_t> pixels = rowsOf(1, 5);
   std::vector<uint8_t> embeddings(pixels.size());

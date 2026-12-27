@@ -60,6 +60,8 @@ public:
                                             std::shared_ptr<const CompositeState> state, bool restoreDraft,
                                             std::function<void()> completion) override;
   void setDraftContextPlan(uint64_t, DraftContextPlan) override {}
+  // The next turn reads its reply again from the last state in it.
+  [[nodiscard]] bool capturesInDecode() const noexcept override { return true; }
   std::shared_ptr<StateReservation> reserveState(uint64_t id, uint32_t tokens,
                                                  metal::AllocationFailure &refusal) override;
   std::shared_ptr<const CompositeState> snapshot(uint64_t id) override;
@@ -89,6 +91,8 @@ public:
   void copyPages(std::span<const kv::PageCopy> copies) override;
   void clearPages(std::span<const uint32_t> pages) override;
 
+  struct States;
+
 private:
   struct Sequence;
   ModelTelemetry telemetry_;
@@ -96,7 +100,7 @@ private:
   uint32_t commandRows_;
   uint32_t pages_;
   uint32_t maxCachedStates_;
-  std::shared_ptr<std::atomic<uint32_t>> liveStates_;
+  std::shared_ptr<States> states_;
   bool allocated_ = false;
   metal::AllocationAdmission admit_;
   NemoChonk model_;

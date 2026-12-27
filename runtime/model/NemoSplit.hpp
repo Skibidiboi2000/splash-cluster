@@ -59,7 +59,8 @@ enum NemoOp : uint16_t {
   // of a prompt.
   kNemoRows = 41,
   // Notes about lane `seq`: it starts over; it keeps the first `a` of the rows
-  // its last command let it take back; its state is kept as `a`; it takes the
+  // its last command let it take back; its state is kept as `a`, where `pos` is
+  // not 0 the one after the first `pos` rows of the last command; it takes the
   // kept state `a` at `pos`; and the kept state `a` goes.
   kNemoReset = 42,
   kNemoCommit = 43,
@@ -107,7 +108,7 @@ public:
 
   void reset(uint32_t lane) { note(split::kNemoReset, lane, 0, 0); }
   void commit(uint32_t lane, uint32_t rows) { note(split::kNemoCommit, lane, 0, rows); }
-  [[nodiscard]] std::shared_ptr<const State> capture(uint32_t lane);
+  [[nodiscard]] std::shared_ptr<const State> capture(uint32_t lane, uint32_t rows = 0);
   void restore(uint32_t lane, uint32_t state, uint32_t position) {
     note(split::kNemoRestore, lane, position, state);
   }

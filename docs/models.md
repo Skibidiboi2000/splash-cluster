@@ -221,7 +221,7 @@ concurrently via `--max-concurrent-requests` (default 4); each lane keeps
 its own recurrent state while sharing batched weight passes and the in-memory
 KV page pool. Additional requests queue. Hybrid in-memory prefix caching
 snapshots the recurrent GDP states, target/predictor KV pages and last readout
-at shared system-prompt and turn boundaries so follow-up turns and shared
+at shared system-prompt and turn boundaries, and every 32 tokens of a reply, so follow-up turns and shared
 prompts skip re-prefilling matched prefixes. There is no SSD spill, external
 draft or LoRA adapter for this target.
 

@@ -3720,29 +3720,35 @@ uint64_t NemoChonk::snapshotBytes() const noexcept {
   return impl_->lanes.front().states.size() * deltaStateBytes() + (impl_->part.head() ? Impl::rowBytes : 0u);
 }
 
-std::shared_ptr<const NemoStageLink::State> NemoChonk::captureState(uint32_t laneIndex, std::span<uint8_t> dst) const {
+std::shared_ptr<const NemoStageLink::State> NemoChonk::captureState(uint32_t laneIndex, std::span<uint8_t> dst,
+                                                                       uint32_t rows) const {
   const auto &L = impl_->laneAt(laneIndex);
-  if (L.pending) throw std::logic_error("cannot capture uncommitted NemoChonk state");
+  if (rows ? !L.pending || rows > L.pending + 1 : L.pending != 0)
+    throw std::logic_error("cannot capture uncommitted NemoChonk state");
   if (dst.size() != snapshotBytes()) throw std::invalid_argument("invalid NemoChonk state snapshot size");
   size_t off = 0;
   for (const auto &s : L.states) {
+    const size_t slot = rows ? rows - 1 : s.slot;
     for (uint32_t j = 0; j < 3; ++j) {
       const size_t bytes = size_t{GDP_TAPS - 1} * ops::DeltaProduct::widths[j] * 2;
-      const auto *src = static_cast<const uint8_t *>(s.history[j].contents()) + size_t{s.slot} * bytes;
+      const auto *src = static_cast<const uint8_t *>(s.history[j].contents()) + slot * bytes;
       std::memcpy(dst.data() + off, src, bytes);
       off += bytes;
     }
     const size_t memBytes = ops::DeltaProduct::stateBytes;
-    const auto *src = static_cast<const uint8_t *>(s.memory.contents()) + size_t{s.slot} * memBytes;
+    const auto *src = static_cast<const uint8_t *>(s.memory.contents()) + slot * memBytes;
     std::memcpy(dst.data() + off, src, memBytes);
     off += memBytes;
   }
   if (impl_->part.head()) {
-    const auto *readout = static_cast<const uint8_t *>(impl_->prevReadouts.contents()) + size_t{laneIndex} * Impl::rowBytes;
+    const auto *readout = rows ? static_cast<const uint8_t *>(impl_->batchReadout.contents()) +
+                                     size_t{L.batchRowOffset + rows - 1} * Impl::rowBytes
+                               : static_cast<const uint8_t *>(impl_->prevReadouts.contents()) +
+                                     size_t{laneIndex} * Impl::rowBytes;
     std::memcpy(dst.data() + off, readout, Impl::rowBytes);
     off += Impl::rowBytes;
   }
-  return impl_->stage ? impl_->stage->capture(laneIndex) : nullptr;
+  return impl_->stage ? impl_->stage->capture(laneIndex, rows) : nullptr;
 }
 
 void NemoChonk::restoreState(uint32_t laneIndex, uint32_t boundary, std::span<const uint8_t> src,

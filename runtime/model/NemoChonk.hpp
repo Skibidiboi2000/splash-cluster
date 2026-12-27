@@ -179,7 +179,9 @@ public:
   static uint64_t stateSnapshotBytes();
   [[nodiscard]] uint64_t snapshotBytes() const noexcept;
   // The state goes to `dst`; a split's head also returns its stage's part, which goes back in with it.
-  [[nodiscard]] std::shared_ptr<const NemoStageLink::State> captureState(uint32_t lane, std::span<uint8_t> dst) const;
+  // The lane's state, or before commit() the one after the first `rows` rows of its verified step.
+  [[nodiscard]] std::shared_ptr<const NemoStageLink::State> captureState(uint32_t lane, std::span<uint8_t> dst,
+                                                                         uint32_t rows = 0) const;
   void restoreState(uint32_t lane, uint32_t boundary, std::span<const uint8_t> src, const NemoStageLink::State *stage,
                     bool predict);
   static constexpr uint32_t pageCount(uint32_t context) {

@@ -38,7 +38,8 @@ inline constexpr uint32_t kMagic = 0x5049504B; // "KPIP"
 // the layers' FFNs of a one-lane decode step (model/ShareLink.hpp). Version 10
 // splits a NemoChonk (NemoSplit.hpp), whose Macs each work out the order of a
 // prompt's rows: a change of NemoTurns, its costs too, is one of the protocol.
-inline constexpr uint16_t kWireProto = 10;
+// Version 11 keeps states inside a step.
+inline constexpr uint16_t kWireProto = 11;
 
 // A pass's op is its kind; the rest are the head's control messages.
 enum Op : uint16_t {

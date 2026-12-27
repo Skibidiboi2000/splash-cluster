@@ -13,9 +13,9 @@ void NemoStageLink::note(split::NemoOp op, uint32_t lane, uint32_t position, uin
   socket_->leave(h, {});
 }
 
-std::shared_ptr<const NemoStageLink::State> NemoStageLink::capture(uint32_t lane) {
+std::shared_ptr<const NemoStageLink::State> NemoStageLink::capture(uint32_t lane, uint32_t rows) {
   const uint32_t id = states_++;
-  note(split::kNemoCapture, lane, 0, id);
+  note(split::kNemoCapture, lane, rows, id);
   return std::make_shared<const State>(shared_from_this(), id);
 }
 

@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <mutex>
 #include <numeric>
 #include <random>
 
@@ -125,19 +126,46 @@ public:
   std::optional<metal::CommandTicket> command;
 };
 
+} // namespace
+
+// How many states are kept, and the memory of the one dropped last, for the next: a reply keeps one a page.
+struct ResidentDecoder::States final {
+  std::atomic<uint32_t> live{0};
+  std::mutex mutex;
+  std::vector<uint8_t> spare;
+};
+
+namespace {
+
 struct NemoStateSlot final {
-  NemoStateSlot(uint64_t size, std::shared_ptr<std::atomic<uint32_t>> counter)
-      : bytes(size), live(std::move(counter)) {
-    live->fetch_add(1, std::memory_order_relaxed);
+  explicit NemoStateSlot(std::shared_ptr<ResidentDecoder::States> all) : states(std::move(all)) {
+    states->live.fetch_add(1, std::memory_order_relaxed);
   }
-  ~NemoStateSlot() { live->fetch_sub(1, std::memory_order_relaxed); }
+  ~NemoStateSlot() {
+    if (!bytes.empty()) {
+      const std::lock_guard lock(states->mutex);
+      states->spare.swap(bytes);
+    }
+    states->live.fetch_sub(1, std::memory_order_relaxed);
+  }
   NemoStateSlot(const NemoStateSlot &) = delete;
   NemoStateSlot &operator=(const NemoStateSlot &) = delete;
+
+  // Has the state of `lane` (NemoChonk::captureState). Its memory comes only now: most cycles that may reach a page's
+  // end, and so reserve a slot, do not.
+  void capture(const NemoChonk &model, uint32_t lane, uint32_t rows = 0) {
+    {
+      const std::lock_guard lock(states->mutex);
+      bytes.swap(states->spare);
+    }
+    bytes.resize(model.snapshotBytes());
+    stage = model.captureState(lane, bytes, rows);
+  }
 
   std::vector<uint8_t> bytes;
   // A split's stage's part of it.
   std::shared_ptr<const NemoStageLink::State> stage;
-  std::shared_ptr<std::atomic<uint32_t>> live;
+  std::shared_ptr<ResidentDecoder::States> states;
 };
 
 class NemoStateReservation final : public StateReservation {
@@ -535,8 +563,8 @@ ResidentDecoder::ResidentDecoder(metal::MetalBackend &backend, const std::filesy
                                                         prefillGroupChunks(context, expertStreaming.memoryBytes != 0)
                                                   : prefillChunkRows(context, false, true) * kSplitChunks)),
       pages_(NemoChonk::poolPageCount(context, lanes)),
-      maxCachedStates_(std::max<uint32_t>(8u, lanes * 2u)),
-      liveStates_(std::make_shared<std::atomic<uint32_t>>(0)),
+      maxCachedStates_(std::max<uint32_t>(16u, lanes * 2u)),
+      states_(std::make_shared<States>()),
       admit_(std::move(admit)),
       model_(backend, directory, context,
              prefillChunkRows(context, expertStreaming.memoryBytes != 0, !part.whole()), imagePatches,
@@ -691,21 +719,21 @@ std::shared_ptr<StateReservation> ResidentDecoder::reserveState(uint64_t id, uin
   auto it = sequences_.find(id);
   if (it == sequences_.end() || !it->second->lane || laneOwner_[*it->second->lane] != id)
     throw std::logic_error("unknown resident sequence");
-  if (liveStates_->load(std::memory_order_relaxed) >= maxCachedStates_) {
+  if (states_->live.load(std::memory_order_relaxed) >= maxCachedStates_) {
     refusal = metal::AllocationFailure::EngineBudget;
     return {};
   }
   return std::make_shared<NemoStateReservation>(
-      std::make_shared<NemoStateSlot>(model_.snapshotBytes(), liveStates_));
+      std::make_shared<NemoStateSlot>(states_));
 }
 
 std::shared_ptr<const CompositeState> ResidentDecoder::snapshot(uint64_t id) {
   auto it = sequences_.find(id);
   if (it == sequences_.end() || !it->second->lane || laneOwner_[*it->second->lane] != id)
     throw std::logic_error("unknown resident sequence");
-  if (liveStates_->load(std::memory_order_relaxed) >= maxCachedStates_) return {};
-  auto slot = std::make_shared<NemoStateSlot>(model_.snapshotBytes(), liveStates_);
-  slot->stage = model_.captureState(*it->second->lane, slot->bytes);
+  if (states_->live.load(std::memory_order_relaxed) >= maxCachedStates_) return {};
+  auto slot = std::make_shared<NemoStateSlot>(states_);
+  slot->capture(model_, *it->second->lane);
   return std::make_shared<NemoCompositeState>(std::move(slot));
 }
 
@@ -800,7 +828,7 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
                   model_.finishStep(entry.lane);
                   auto &r = results[entry.resultIndex];
                   if (entry.captureSlot) {
-                    entry.captureSlot->stage = model_.captureState(entry.lane, entry.captureSlot->bytes);
+                    entry.captureSlot->capture(model_, entry.lane);
                     r.capturedStates.push_back(std::make_shared<NemoCompositeState>(std::move(entry.captureSlot)));
                   }
                   if (finalStage && entry.last) {
@@ -887,6 +915,9 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
     uint32_t draftMask;
     bool isLookup;
     std::array<uint32_t, NemoChonk::maxExternalProposals> lookupTokens;
+    // Where a page of the reply may end within the step: the slot for the state there, after `captureRows` of its rows.
+    std::shared_ptr<NemoStateSlot> slot;
+    uint32_t captureRows;
   };
   std::vector<ContinuingLane> continuing;
   continuing.reserve(items.size());
@@ -988,7 +1019,14 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
     }
     batch.push_back({c.lane, submitTokens, true, item.pageTable, count, draftOptions, extCount});
     active.push_back({c.itemIndex, c.requestId, c.lane, totalProps, gpuArgmax, gpuFilter, sampledMtp,
-                      draftOptions.allowMask, extCount > 0, lookupToks});
+                      draftOptions.allowMask, extCount > 0, lookupToks, nullptr, 0u});
+    if (!item.stateCaptures.empty()) {
+      const StateCapture &capture = item.stateCaptures.front();
+      const auto *reserved = dynamic_cast<const NemoStateReservation *>(capture.reservation.get());
+      if (!reserved || capture.tokens <= usedNow) throw std::logic_error("invalid resident state reservation");
+      active.back().slot = reserved->slot;
+      active.back().captureRows = capture.tokens - usedNow;
+    }
   }
   if (!batch.empty()) {
     step->command = model_.submitBatch(batch, std::move(completion), NemoChonk::Phase::Decode);
@@ -996,6 +1034,10 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
       for (const auto &e : active) {
         auto &s = *sequences_.at(e.requestId);
         auto &r = results[e.resultIndex];
+        const auto capture = [&](uint32_t rows) {
+          e.slot->capture(model_, e.lane, rows);
+          r.capturedStates.push_back(std::make_shared<NemoCompositeState>(e.slot));
+        };
         if (!e.count) {
           s.noteMtpSkipped();
           if (e.gpuArgmax) {
@@ -1011,6 +1053,7 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
           } else {
             model_.finishStep(e.lane, true);
           }
+          if (e.slot && e.captureRows == 1 && r.failure.empty()) capture(0);
           continue;
         }
         const uint32_t verifyLimit = e.count;
@@ -1100,6 +1143,7 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
         }
         if (!e.isLookup && r.failure.empty() && !r.finished)
           s.noteMtpAcceptance(verifyLimit, r.acceptedDraftTokens);
+        if (e.slot && e.captureRows <= r.acceptedDraftTokens + 1 && r.failure.empty()) capture(e.captureRows);
         model_.commit(r.acceptedDraftTokens, e.lane, copyBonusLogits);
       }
     };

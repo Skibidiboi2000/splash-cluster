@@ -99,13 +99,15 @@ private:
     case split::kNemoReset: return model_.reset(false, lane);
     case split::kNemoCommit: return model_.commitStage(lane, a);
     case split::kNemoCapture: {
-      std::vector<uint8_t> &state = states_[a];
+      std::vector<uint8_t> &state = states_[a] = std::move(spare_);
       state.resize(model_.snapshotBytes());
-      static_cast<void>(model_.captureState(lane, state));
+      static_cast<void>(model_.captureState(lane, state, position));
       return;
     }
     case split::kNemoRestore: return model_.restoreState(lane, position, states_.at(a), nullptr, false);
-    case split::kNemoDrop: states_.erase(a); return;
+    case split::kNemoDrop:
+      if (auto dropped = states_.extract(a)) spare_ = std::move(dropped.mapped());
+      return;
     case split::kNemoCopied: return model_.copyPage(a, position);
     case split::kNemoCleared: return model_.clearPage(a);
     default: throw std::invalid_argument("a split's stage does not know the message");
@@ -213,6 +215,8 @@ private:
   const int fd_;
   std::mutex &turn_;
   std::unordered_map<uint32_t, std::vector<uint8_t>> states_;
+  // The memory of the state dropped last, for the next: a reply keeps one a page.
+  std::vector<uint8_t> spare_;
   // Why a message failed: this Mac's K/V no longer follows the head's, which hears of it with the next answer.
   std::string failed_;
   // The command under way: the chunks of its rows that came and that were answered, the rows still to come, and the
