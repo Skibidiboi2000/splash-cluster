@@ -2,6 +2,7 @@
 #include "TestChecks.hpp"
 #include "TestKvPool.hpp"
 #include "TestKvTier.hpp"
+#include "TestThreads.hpp"
 #include "engine/Cache.hpp"
 #include "model/SlotFile.hpp"
 
@@ -13,6 +14,7 @@
 #include <iterator>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <random>
 #include <set>
@@ -849,6 +851,14 @@ struct Seeds final {
   }
   [[nodiscard]] uint32_t from() const { return only ? first : 1; }
   [[nodiscard]] uint32_t to(Kind kind) const { return only ? last : kind.windowed ? windowed : plain; }
+  // Calls check(seed, kind) for each seed but the pinned ones, on every CPU core.
+  template <class F> void each(const F &check) const {
+    std::vector<std::pair<uint32_t, Kind>> all;
+    for (const Kind kind : kKinds)
+      for (uint32_t seed = from(); runs(kind) && seed <= to(kind); ++seed)
+        all.emplace_back(seed, kind);
+    splash::test::atOnce(all.size(), [&](size_t at) { check(all[at].first, all[at].second); });
+  }
 };
 
 // Pinned: windowed 9454 (a poisoned block's write lands after its subtree left), tight 173965 (a part goes back whose
@@ -858,6 +868,7 @@ void testRandomRuns(const Seeds &seeds) {
   uint64_t refusedGrowths = 0, refusedAfterMet = 0, promotions = 0;
   // The pinned seeds run as they were found, without promotions, sparse
   // history at the cache's spacing.
+  std::mutex counting;
   const auto check = [&](uint32_t seed, Kind kind, bool promotes = true) {
     Run run(seed, kind.windowed, false, false, kind.tight, kind.forked, promotes, promotes);
     run.idles_ = run.stateWrites_ = promotes;
@@ -870,6 +881,7 @@ void testRandomRuns(const Seeds &seeds) {
     } catch (const std::exception &error) {
       throw std::runtime_error(kind.name() + "seed " + std::to_string(seed) + ": " + error.what());
     }
+    const std::lock_guard lock(counting);
     refusedGrowths += kind.tight ? run.refusedGrowths : 0;
     refusedAfterMet += kind.tight ? run.refusedAfterMet : 0;
     promotions += run.promotions;
@@ -879,9 +891,7 @@ void testRandomRuns(const Seeds &seeds) {
     shortRunway += run.shortRunwayReleases;
     refused += run.refusedReleases;
   };
-  for (const Kind kind : kKinds)
-    for (uint32_t seed = seeds.from(); seeds.runs(kind) && seed <= seeds.to(kind); ++seed)
-      check(seed, kind);
+  seeds.each([&](uint32_t seed, Kind kind) { check(seed, kind); });
   if (seeds.only) {
     std::cout << "cache property runs ok: " << seeds.only->name() << "seeds " << seeds.first << " to " << seeds.last
               << ", " << promotions << " promotions whose copies reclaimed\n";
@@ -913,6 +923,7 @@ void testTakeNeverExceedsPeek(const Seeds &seeds) {
   // spacing.
   bool sparse = true;
   bool idles = true, stateWrites = true;
+  std::mutex counting;
   const auto check = [&](uint32_t seed, Kind kind, bool usedStates) {
     // take or take-used alone leaves the other's seeds, the pinned ones too.
     if (seeds.usedStates.value_or(usedStates) != usedStates)
@@ -930,6 +941,7 @@ void testTakeNeverExceedsPeek(const Seeds &seeds) {
       throw std::runtime_error(std::string(usedStates ? "used states " : "") + "take " + kind.name() + "seed " +
                                std::to_string(seed) + ": " + error.what());
     }
+    const std::lock_guard lock(counting);
     steps += run.steps;
     exact += run.exactUnits;
     shortOf += run.shortUnits;
@@ -940,11 +952,8 @@ void testTakeNeverExceedsPeek(const Seeds &seeds) {
     inPlace += run.inPlaceClaims;
   };
   for (const bool usedStates : {false, true})
-    for (const Kind kind : kKinds)
-      for (uint32_t seed = seeds.from(); seeds.usedStates.value_or(usedStates) == usedStates && seeds.runs(kind) &&
-                                         seed <= seeds.to(kind);
-           ++seed)
-        check(seed, kind, usedStates);
+    if (seeds.usedStates.value_or(usedStates) == usedStates)
+      seeds.each([&](uint32_t seed, Kind kind) { check(seed, kind, usedStates); });
   if (seeds.only) {
     std::cout << "cache take runs ok: " << (*seeds.usedStates ? "used states " : "") << seeds.only->name()
               << "seeds " << seeds.first << " to " << seeds.last << ", " << bounded

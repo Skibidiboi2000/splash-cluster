@@ -10,6 +10,7 @@
 #include "TestChecks.hpp"
 #include "TestMetalMemory.hpp"
 #include "TestRegistry.hpp"
+#include "TestThreads.hpp"
 #include "TimingProfile.hpp"
 #include "engine/Engine.hpp"
 #include "engine/MemoryGovernor.hpp"
@@ -17,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdint>
@@ -490,8 +492,11 @@ void churnsKeepTheirBounds(std::span<const ChurnPrompts> workloads) {
   ChurnPrompts most;
   // The longest wait for memory /status reported in each workload, recorded.
   std::string waits;
-  for (const ChurnPrompts &prompts : workloads) {
-    const ChurnEpisode run = churnThroughAHostEpisode(prompts);
+  std::vector<ChurnEpisode> runs(workloads.size());
+  test::atOnce(workloads.size(), [&](size_t index) { runs[index] = churnThroughAHostEpisode(workloads[index]); });
+  for (size_t index = 0; index < workloads.size(); ++index) {
+    const ChurnPrompts &prompts = workloads[index];
+    const ChurnEpisode &run = runs[index];
     waits += (waits.empty() ? "" : ", ") + std::to_string(static_cast<uint64_t>(run.longestWait));
     if (!run.failures.empty())
       failures += "\n  " + describe(prompts) + run.failures;
@@ -1570,12 +1575,13 @@ void testRandomSchedulesWithReleasesEndAsWithoutThem() {
   ample.name = "studio-ample";
   ample.limitBytes *= 2;
   ample.hostBytes *= 2;
-  uint64_t releases = 0;
+  std::atomic<uint64_t> releases = 0;
   // At the tight limit and at twice it: the yields outside the critical pressure, and the tokens replayed.
-  std::array<uint64_t, 2> yielded{}, replayed{};
+  std::array<std::atomic<uint64_t>, 2> yielded{}, replayed{};
   const char *seeds = std::getenv("SPLASH_SIM_RELEASE_SEEDS");
   const uint32_t count = seeds ? static_cast<uint32_t>(std::stoul(seeds)) : 4;
-  for (uint32_t seed = 1; seed <= count; ++seed) {
+  test::atOnce(count, [&](size_t index) {
+    const uint32_t seed = uint32_t(index) + 1;
     std::mt19937 random(seed);
     const auto pick = [&](uint32_t first, uint32_t last) {
       return std::uniform_int_distribution<uint32_t>(first, last)(random);
@@ -1667,10 +1673,11 @@ void testRandomSchedulesWithReleasesEndAsWithoutThem() {
       replayed[&machine != &tight] += serving.fixture.loop.statusSnapshot().resourceReplayTokens;
       return serving.endings;
     };
-    const auto ends = run(tight);
-    require(ends == run(ample), "seed " + std::to_string(seed) +
+    std::array<std::map<uint64_t, std::pair<uint32_t, engine::EngineFinishReason>>, 2> ends;
+    test::atOnce(2, [&](size_t each) { ends[each] = run(each ? ample : tight); });
+    require(ends[0] == ends[1], "seed " + std::to_string(seed) +
                                     ": a request ended otherwise than where the limit and the host hold them all");
-  }
+  });
   require(releases != 0, "no schedule released a lane's pages");
   note("random schedules with " + std::to_string(releases) + " releases ended as where nothing was short; at the " +
        "tight limit " + std::to_string(yielded[0]) + " yields outside the critical pressure and " +

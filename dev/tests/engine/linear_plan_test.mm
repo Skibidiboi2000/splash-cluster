@@ -1,6 +1,7 @@
 #include "TestBuffers.hpp"
 #include "TestChecks.hpp"
 #include "TestLanes.hpp"
+#include "TestThreads.hpp"
 #include "ops/ExecutionPlans.hpp"
 #include "ops/GDN.hpp"
 #include "ops/KernelSelection.hpp"
@@ -1163,65 +1164,67 @@ void ggufCoreLaws() {
   constexpr std::array<uint32_t, 16> widths{256, 512, 768, 1024, 1536, 2048, 3072, 4096, 5120,
                                             6144, 8192, 12288, 16384, 24576, 65536, 248320};
   constexpr std::array<uint32_t, 11> inputs{256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 8192, 12288, 17408};
-  for (const uint32_t family : {7U, 8U, 9U, 10U, 11U})
-    for (uint32_t cores = 0; cores <= 128; ++cores) {
-      const Linear linear = gpu(family, cores), more = gpu(family, cores + 1), twice = gpu(family, 2 * cores);
-      for (const uint32_t format : {uint32_t{GGUF_FMT_Q4K}, uint32_t{GGUF_FMT_IQ4XS}})
-        for (const uint32_t n : widths)
-          for (const uint32_t k : inputs)
-            for (const auto epilogue : {LinearEpilogue::None, LinearEpilogue::Residual, LinearEpilogue::GateUp})
-              for (uint32_t segments = 1; segments <= (epilogue == LinearEpilogue::None ? 3U : 1U); ++segments) {
-                const bool gateUp = epilogue == LinearEpilogue::GateUp;
-                const Projection p = blockProjection(n, k, segments, format), gate = blockProjection(n, k, 1, format);
-                const auto plan = [&](const Linear &l, uint32_t width, uint32_t rows) {
-                  const Projection up = blockProjection(width, k, segments, format),
-                                   g = blockProjection(width, k, 1, format);
-                  return l.plan({{width, k}, rows, epilogue}, up, gateUp ? &g : nullptr);
-                };
-                // One configuration at every batch width, whose split depends on the grid a core alone.
-                const bool registers = family <= 9;
-                std::optional<LinearConfig> first;
-                for (uint32_t lanes = 1; lanes <= 4; ++lanes) {
-                  const uint32_t rows = lanes * 8;
-                  const LinearPlan other = plan(linear, n, rows);
-                  LinearConfig c = other.configuration();
-                  // Apple7/8's Q4_K kernels of at most eight rows give the bits of the tile the wider plans run.
-                  require(!c.eightRowQ4k || (family <= 8 && lanes == 1), "eight-row Q4_K kernels of another plan");
-                  c.eightRowQ4k = false;
-                  const uint32_t s = c.splits;
-                  require(c.tile == (registers ? LinearTile::GgufRegister : LinearTile::GgufMatrix) &&
-                              (!first || c == *first) && (!c.oneGateUpPass || (gateUp && family <= 8)) &&
-                              other.input() == (family <= 8 ? LinearInput::Table16F
-                                                : registers ? LinearInput::Table16
-                                                            : LinearInput::Plain) &&
-                              other.storageRows() == (registers ? rows : matrixStorageRows(rows)),
-                          "GGUF decode plan depends on the batch width");
-                  require(s >= 1 && s <= (registers ? 16U : 8U) && (s & (s - 1)) == 0 &&
-                              (s == 1 || (registers ? k / s >= 256 : k / s >= 512 && (k / 32) % s == 0)),
-                          "GGUF decode partition below the kernel floor");
-                  if (!first) first = c;
-                }
-                if (cores)
-                  for (const uint32_t rows : {8U, 32U}) {
-                    const LinearConfig at = plan(linear, n, rows).configuration();
-                    require(plan(twice, 2 * n, rows).configuration() == at,
-                            "GGUF decode plan depends on more than the grid per core");
-                    require(plan(more, n, rows).configuration().splits >= at.splits,
-                            "GGUF split count falls with more cores");
-                    require(plan(linear, 2 * n, rows).configuration().splits <= at.splits,
-                            "GGUF split count rises with the width");
-                  }
-                const LinearScratchSize bound = linear.scratchSize({n, k}, kMaximumDecodeTileRows);
-                for (const uint32_t rows : {8U, 16U, 24U, 32U}) {
-                  const LinearScratchSize need =
-                      linear.plan({{n, k}, rows, epilogue}, p, gateUp ? &gate : nullptr)
-                          .scratchSize();
-                  require(bound.input >= need.input && bound.sums >= need.sums &&
-                              bound.partials >= need.partials && bound.counters >= need.counters,
-                          "GGUF decode arena bound below a plan");
-                }
+  constexpr std::array<uint32_t, 5> families{7, 8, 9, 10, 11};
+  constexpr uint32_t mostCores = 128;
+  splash::test::atOnce(families.size() * (mostCores + 1), [&](size_t at) {
+    const uint32_t family = families[at / (mostCores + 1)], cores = uint32_t(at % (mostCores + 1));
+    const Linear linear = gpu(family, cores), more = gpu(family, cores + 1), twice = gpu(family, 2 * cores);
+    for (const uint32_t format : {uint32_t{GGUF_FMT_Q4K}, uint32_t{GGUF_FMT_IQ4XS}})
+      for (const uint32_t n : widths)
+        for (const uint32_t k : inputs)
+          for (const auto epilogue : {LinearEpilogue::None, LinearEpilogue::Residual, LinearEpilogue::GateUp})
+            for (uint32_t segments = 1; segments <= (epilogue == LinearEpilogue::None ? 3U : 1U); ++segments) {
+              const bool gateUp = epilogue == LinearEpilogue::GateUp;
+              const Projection p = blockProjection(n, k, segments, format), gate = blockProjection(n, k, 1, format);
+              const auto plan = [&](const Linear &l, uint32_t width, uint32_t rows) {
+                const Projection up = blockProjection(width, k, segments, format),
+                                 g = blockProjection(width, k, 1, format);
+                return l.plan({{width, k}, rows, epilogue}, up, gateUp ? &g : nullptr);
+              };
+              // One configuration at every batch width, whose split depends on the grid a core alone.
+              const bool registers = family <= 9;
+              std::optional<LinearConfig> first;
+              for (uint32_t lanes = 1; lanes <= 4; ++lanes) {
+                const uint32_t rows = lanes * 8;
+                const LinearPlan other = plan(linear, n, rows);
+                LinearConfig c = other.configuration();
+                // Apple7/8's Q4_K kernels of at most eight rows give the bits of the tile the wider plans run.
+                require(!c.eightRowQ4k || (family <= 8 && lanes == 1), "eight-row Q4_K kernels of another plan");
+                c.eightRowQ4k = false;
+                const uint32_t s = c.splits;
+                require(c.tile == (registers ? LinearTile::GgufRegister : LinearTile::GgufMatrix) &&
+                            (!first || c == *first) && (!c.oneGateUpPass || (gateUp && family <= 8)) &&
+                            other.input() == (family <= 8 ? LinearInput::Table16F
+                                              : registers ? LinearInput::Table16
+                                                          : LinearInput::Plain) &&
+                            other.storageRows() == (registers ? rows : matrixStorageRows(rows)),
+                        "GGUF decode plan depends on the batch width");
+                require(s >= 1 && s <= (registers ? 16U : 8U) && (s & (s - 1)) == 0 &&
+                            (s == 1 || (registers ? k / s >= 256 : k / s >= 512 && (k / 32) % s == 0)),
+                        "GGUF decode partition below the kernel floor");
+                if (!first) first = c;
               }
-    }
+              if (cores)
+                for (const uint32_t rows : {8U, 32U}) {
+                  const LinearConfig at = plan(linear, n, rows).configuration();
+                  require(plan(twice, 2 * n, rows).configuration() == at,
+                          "GGUF decode plan depends on more than the grid per core");
+                  require(plan(more, n, rows).configuration().splits >= at.splits,
+                          "GGUF split count falls with more cores");
+                  require(plan(linear, 2 * n, rows).configuration().splits <= at.splits,
+                          "GGUF split count rises with the width");
+                }
+              const LinearScratchSize bound = linear.scratchSize({n, k}, kMaximumDecodeTileRows);
+              for (const uint32_t rows : {8U, 16U, 24U, 32U}) {
+                const LinearScratchSize need =
+                    linear.plan({{n, k}, rows, epilogue}, p, gateUp ? &gate : nullptr)
+                        .scratchSize();
+                require(bound.input >= need.input && bound.sums >= need.sums &&
+                            bound.partials >= need.partials && bound.counters >= need.counters,
+                        "GGUF decode arena bound below a plan");
+              }
+            }
+  });
   // Once a chunk takes the accelerator, longer chunks, fewer cores and lighter rows keep it.
   constexpr std::array<uint32_t, 3> kByWork{GGUF_FMT_BF16, QuantizedSegment::kFloat32, GGUF_FMT_AF8G64};
   for (uint32_t cores = 1; cores <= 128; ++cores)

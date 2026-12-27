@@ -4,6 +4,7 @@
 #include "TestChecks.hpp"
 #include "TestFamilies.hpp"
 #include "TestLanes.hpp"
+#include "TestThreads.hpp"
 #include "metal/BackendInstrumentation.hpp"
 #include "metal/CommandGraph.hpp"
 #include "metal/GgufRepackPipelines.hpp"
@@ -33,6 +34,7 @@
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <numeric>
 #include <optional>
 #include <ranges>
 #include <set>
@@ -50,6 +52,7 @@ namespace {
 
 using namespace splash;
 using namespace splash::ops;
+using splash::test::atOnce;
 using splash::test::checkedLanes;
 
 // Each class at the core counts the plans tell apart; zero cores is a device that reports none.
@@ -99,6 +102,7 @@ public:
     return it->second;
   }
   [[nodiscard]] const std::map<std::string, Group> &groups() const noexcept { return groups_; }
+  void merge(Golden &other) { groups_.merge(other.groups_); }
 
 private:
   bool dump_;
@@ -1287,7 +1291,8 @@ Int8Paths int8ActivationsOff(const std::string &name, const ExecutionPlans &on, 
 
 // With int8 activations on, every Apple10 and Apple11 device runs all three int8 paths, and no Apple9 device any.
 void int8ActivationsOff() {
-  for (const auto [family, cores] : kDevices) {
+  atOnce(std::size(kDevices), [](size_t at) {
+    const auto [family, cores] = kDevices[at];
     const std::string name = std::to_string(family) + "," + std::to_string(cores);
     const ExecutionPlans on(device(family, cores), Int8Activations::On),
         off(device(family, cores), Int8Activations::Off);
@@ -1297,7 +1302,7 @@ void int8ActivationsOff() {
       throw std::runtime_error(name + ": with int8 activations on, " + std::to_string(paths.prefillTile) +
                                " prefill, " + std::to_string(paths.decode) + " decode and " +
                                std::to_string(paths.queries) + " attention plans run int8 activations");
-  }
+  });
 }
 
 // ---- Warmup ---------------------------------------------------------------
@@ -1725,39 +1730,43 @@ uint64_t stagedPartitionsStartEven(std::vector<std::string> &misses) {
   std::vector<FormatSet> sets;
   for (const uint32_t format : {GGUF_FMT_Q4K, GGUF_FMT_AF4G64, GGUF_FMT_IQ2XS, GGUF_FMT_Q80, GGUF_FMT_PQ20})
     sets.push_back({formatName(format), {format}});
-  uint64_t split = 0;
-  for (const uint32_t family : {9u, 10u, 11u})
-    for (uint32_t cores = 1; cores <= kMostCores; ++cores) {
-      const ExecutionPlans plans(device(family, cores), Int8Activations::On);
-      for (const ProjectionCase &c : projectionCases())
-        for (const FormatSet &set : sets) {
-          const std::optional<Projection> p = [&]() -> std::optional<Projection> {
+  constexpr uint32_t kFamilies[] = {9, 10, 11};
+  std::vector<uint64_t> splits(std::size(kFamilies) * kMostCores);
+  std::vector<std::vector<std::string>> missed(splits.size());
+  atOnce(splits.size(), [&](size_t at) {
+    const uint32_t family = kFamilies[at / kMostCores], cores = uint32_t(at % kMostCores) + 1;
+    const ExecutionPlans plans(device(family, cores), Int8Activations::On);
+    for (const ProjectionCase &c : projectionCases())
+      for (const FormatSet &set : sets) {
+        const std::optional<Projection> p = [&]() -> std::optional<Projection> {
+          try {
+            return projection(c, set);
+          } catch (const std::exception &) {
+            return std::nullopt;
+          }
+        }();
+        if (!p) continue;
+        for (const Linear *linear : {&plans.decodeLinear(), &plans.linear()})
+          for (const uint32_t rows : kRows) {
+            const auto miss = [&](const std::string &what) {
+              missed[at].push_back(std::to_string(family) + "," + std::to_string(cores) + " " + c.name + " " + set.name +
+                               " rows " + std::to_string(rows) + ": " + what);
+            };
             try {
-              return projection(c, set);
-            } catch (const std::exception &) {
-              return std::nullopt;
+              const LinearConfig config = linear->plan(*p, rows, LinearEpilogue::None).configuration();
+              if (config.tile != LinearTile::GgufStaged || config.splits == 1) continue;
+              ++splits[at];
+              if (!stagedTakesSplits(c.k, config.splits))
+                miss(std::to_string(config.splits) + " partitions start on odd steps");
+            } catch (const std::exception &error) {
+              miss(error.what());
             }
-          }();
-          if (!p) continue;
-          for (const Linear *linear : {&plans.decodeLinear(), &plans.linear()})
-            for (const uint32_t rows : kRows) {
-              const auto miss = [&](const std::string &what) {
-                misses.push_back(std::to_string(family) + "," + std::to_string(cores) + " " + c.name + " " + set.name +
-                                 " rows " + std::to_string(rows) + ": " + what);
-              };
-              try {
-                const LinearConfig config = linear->plan(*p, rows, LinearEpilogue::None).configuration();
-                if (config.tile != LinearTile::GgufStaged || config.splits == 1) continue;
-                ++split;
-                if (!stagedTakesSplits(c.k, config.splits))
-                  miss(std::to_string(config.splits) + " partitions start on odd steps");
-              } catch (const std::exception &error) {
-                miss(error.what());
-              }
-            }
-        }
-    }
-  return split;
+          }
+      }
+  });
+  for (const std::vector<std::string> &part : missed)
+    misses.insert(misses.end(), part.begin(), part.end());
+  return std::accumulate(splits.begin(), splits.end(), uint64_t{0});
 }
 
 // ---- Decode plans past 128 rows ---------------------------------------------
@@ -1885,8 +1894,10 @@ void repackSelections() {
 }
 
 Golden selections(bool dump, Pipelines *library) {
-  Golden golden(dump);
-  for (const auto [family, cores] : kDevices) {
+  std::vector<Golden> parts(std::size(kDevices), Golden(dump));
+  const auto select = [&](size_t at) {
+    const auto [family, cores] = kDevices[at];
+    Golden &golden = parts[at];
     const std::string name = std::to_string(family) + "," + std::to_string(cores);
     const ExecutionPlans plans(device(family, cores), Int8Activations::On);
     projections(golden, name, plans, library);
@@ -1904,8 +1915,16 @@ Golden selections(bool dump, Pipelines *library) {
       projections(bf16, name + " bf16", off, library);
       attentionPlans(bf16, name + " bf16", off, library);
     }
-  }
-  return golden;
+  };
+  // One backend serves the library's lookups, one at a time.
+  if (library)
+    for (size_t at = 0; at < parts.size(); ++at)
+      select(at);
+  else
+    atOnce(parts.size(), select);
+  for (size_t at = 1; at < parts.size(); ++at)
+    parts.front().merge(parts[at]);
+  return std::move(parts.front());
 }
 
 std::string hex(uint64_t value) {
@@ -2015,22 +2034,27 @@ int main(int argc, char **argv) {
     passed("a projection that writes KV keeps its bf16 decode reduction at any rows");
     std::vector<std::string> misses;
     const auto everywhere = [&](const auto &holds) {
-      for (const auto [family, cores] : kDevices)
-        for (const Int8Activations int8 : kActivations)
-          holds(std::to_string(family) + "," + std::to_string(cores) + activationsLabel(int8),
-                ExecutionPlans(device(family, cores), int8));
+      std::vector<std::vector<std::string>> missed(std::size(kDevices) * std::size(kActivations));
+      atOnce(missed.size(), [&](size_t at) {
+        const auto [family, cores] = kDevices[at / std::size(kActivations)];
+        const Int8Activations int8 = kActivations[at % std::size(kActivations)];
+        holds(std::to_string(family) + "," + std::to_string(cores) + activationsLabel(int8),
+              ExecutionPlans(device(family, cores), int8), missed[at]);
+      });
+      for (const std::vector<std::string> &part : missed)
+        misses.insert(misses.end(), part.begin(), part.end());
     };
-    everywhere([&](const std::string &name, const ExecutionPlans &plans) { warmupCovers(name, plans, misses); });
+    everywhere(warmupCovers);
     requireNone(misses, "selections pick a plan no warmup chunk selects");
     passed("warmup's prefill chunks select every plan");
     if (library) {
-      everywhere([&](const std::string &name, const ExecutionPlans &plans) {
-        startCreatesPipelines(name, plans, *library, misses);
+      everywhere([&](const std::string &name, const ExecutionPlans &plans, std::vector<std::string> &missed) {
+        startCreatesPipelines(name, plans, *library, missed);
       });
       requireNone(misses, "pipelines are created while a chunk or a step waits");
       passed("the start creates every pipeline a chunk's or a step's projections name");
     }
-    everywhere([&](const std::string &name, const ExecutionPlans &plans) { decodeClassesHold(name, plans, misses); });
+    everywhere(decodeClassesHold);
     requireNone(misses, "decode step classes hold a kernel change");
     passed("every decode step selects its class's last step's plans");
     const uint64_t staged = stagedPartitionsStartEven(misses);
@@ -2043,7 +2067,7 @@ int main(int argc, char **argv) {
     requireNone(misses, "rotated PQ2_0 decode plans break the int8 rule or the decode arena's bound");
     passed("rotated PQ2_0 decode plans of 3 rows or more run int8 activations on Apple10 alone, within the decode "
            "arena's bound");
-    everywhere([&](const std::string &name, const ExecutionPlans &plans) { wideDecodePlansHold(name, plans, misses); });
+    everywhere(wideDecodePlansHold);
     requireNone(misses, "decode plans past 128 rows leave the decode arena's bound or their shape's configurations");
     passed("every decode plan of 129 to " + std::to_string(SPLASH_MAXIMUM_STEP_ROWS) +
            " rows is within its shape's configurations and the decode arena's bound");

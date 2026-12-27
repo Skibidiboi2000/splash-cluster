@@ -196,10 +196,12 @@ struct LoopFixture {
   // left the awake clock where it stood: an instant due that no tick acts on
   // freezes the clock for good, where the native loop would poll without
   // blocking until real time reaches the next instant a tick acts on
-  // (FdTransport). engine-sim's longest stand is 3 ticks.
+  // (FdTransport). engine-sim's longest stand is 3 ticks. Past 100 idle
+  // ticks in a row the cache's invariants are checked every 25th and at the
+  // end: they pass over the whole cache, which such ticks leave as it was.
   void run(const std::function<bool()> &done, std::string_view what, uint32_t steps = 100'000) {
-    constexpr uint32_t kStandingTicks = 1'000;
-    uint32_t standing = 0;
+    constexpr uint32_t kStandingTicks = 1'000, kIdleTicks = 100, kIdleCheck = 25;
+    uint32_t standing = 0, idle = 0;
     for (uint32_t step = 0; step < steps && !done(); ++step) {
       const double stood = monotonic;
       const bool progressed = loop.tick();
@@ -213,7 +215,8 @@ struct LoopFixture {
                      .model = executor,
                      .weights = &weights,
                      .governor = &*governor});
-      if (!loop.commandInFlight())
+      idle = progressed || loop.commandInFlight() ? 0 : idle + 1;
+      if (!loop.commandInFlight() && (idle <= kIdleTicks || idle % kIdleCheck == 0))
         cache.checkInvariants();
       if (!progressed) {
         const std::optional<double> wakeup = loop.millisecondsUntilNextWakeup();
@@ -235,6 +238,8 @@ struct LoopFixture {
         throw std::runtime_error(std::string(what) + ": the clock stood at " + std::to_string(monotonic) +
                                  " ms for " + std::to_string(kStandingTicks) + " ticks");
     }
+    if (idle > kIdleTicks)
+      cache.checkInvariants();
     require(done(), what);
   }
 

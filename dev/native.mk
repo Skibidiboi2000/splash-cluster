@@ -364,12 +364,14 @@ run-each = @: >$T/$@.failed; run() { printf '%s\0' "$$*"; }; { $(2) } | xargs -0
 	'out=$$(env $$1 2>&1) || echo "  $$1" >>"$$0"; printf "%s\n" "$$1" "$$out"' $T/$@.failed && \
 	test ! -s $T/$@.failed || { echo failed:; cat $T/$@.failed; exit 1; }
 CPU_TEST_JOBS ?= $(shell sysctl -n hw.ncpu)
-# The two longest run in parts and first. The name of no scenario fails.
+# The longest run in parts and first. The name of no scenario fails.
 test-engine-cpu: $(CPU_TESTS:%=$T/%)
 	$(call run-each,$(CPU_TEST_JOBS),\
 		for scenario in $$($T/engine-sim --list || echo unlisted); do run $T/engine-sim --filter $$scenario; done; \
+		for scenarios in $$($T/engine --list | xargs -n 50 | tr ' ' , | grep . || echo unlisted); do \
+			run $T/engine --filter $$scenarios; done; \
 		$(foreach part,$(CACHE_PROPERTY_PARTS),run $T/cache-property $(part:cache-property-%=%);) \
-		$(foreach test,$(filter-out engine-sim cache-property,$(CPU_TESTS)),\
+		$(foreach test,$(filter-out engine-sim engine cache-property,$(CPU_TESTS)),\
 			run $(RUN_$(test)) $T/$(test) $(ARGS_$(test));))
 
 test-engine-metal: $(METAL_TEST_INPUTS)
