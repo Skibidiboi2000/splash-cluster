@@ -315,6 +315,62 @@ void testSharedPrefillWaiterChangesProducer() {
           "the surviving waiter did not follow the replacement producer's longer prefix");
 }
 
+// Without planned recovery points, a cancelled prompt leaves the state its last command reached, for the prompt sent again.
+void testCancelledPromptIsReadOn() {
+  enum class Again { After, Meanwhile, Before };
+  for (const bool whole : {true, false})
+    for (const Again again : {Again::After, Again::Meanwhile, Again::Before}) {
+      test::EngineHarness h({.pages = 1024,
+                             .engine = {.prefillCheckpointTokens = 0},
+                             .shape = [&](Executor &model) {
+                               test::commandShape(2048)(model);
+                               model.wholeSnapshots = whole;
+                             }});
+      const std::vector<uint32_t> prompt(12001, 7);
+      h.engine.submit(request(1, prompt));
+      h.runUntil([&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && h.engine.commandInFlight(); },
+                 "the prompt did not reach its third command");
+      if (again == Again::Before) {
+        h.engine.submit(request(2, prompt));
+        static_cast<void>(h.engine.tick(h.now()));
+      }
+      h.engine.cancel(1, h.now());
+      if (again == Again::Meanwhile)
+        h.engine.submit(request(2, prompt));
+      if (again == Again::After) {
+        h.runUntilIdle();
+        h.engine.submit(request(2, prompt));
+      }
+      h.runUntilIdle();
+      const auto after = h.engine.snapshot();
+      require(after.completed == 1 && after.cancelled == 1 && h.events.outputs[1].empty(),
+              "the cancelled prompt did not end alone");
+      require(whole ? h.events.starts.back() >= 4096 && h.events.starts.back() % 2048 == 0 && h.model.snapshots == 1
+                    : h.events.starts.back() == 0 && h.model.snapshots == 0,
+              "a prompt sent again did not read on where the cancelled one stopped");
+    }
+}
+
+// A command whose result fails leaves no state, whoever ended its request.
+void testCancelledPromptOfAFailedCommandIsNotKept() {
+  test::EngineHarness h({.pages = 1024,
+                         .engine = {.prefillCheckpointTokens = 0},
+                         .shape = [](Executor &model) {
+                           test::commandShape(2048)(model);
+                           model.wholeSnapshots = true;
+                         }});
+  const std::vector<uint32_t> prompt(12001, 7);
+  h.model.nonFinitePrefills = {1};
+  h.model.holdPrefillUntil = std::make_shared<std::atomic<bool>>(false);
+  h.engine.submit(request(1, prompt));
+  h.runUntil([&] { return h.engine.commandInFlight(); }, "the prompt did not start");
+  h.engine.cancel(1, h.now());
+  *h.model.holdPrefillUntil = true;
+  h.runUntilIdle();
+  require(h.model.snapshots == 0 && h.engine.snapshot().resources.stateCache.entries == 0,
+          "a failed command's state was kept");
+}
+
 void testSharedPrefillWaiterCancellationAndDeadline() {
   for (bool cancelled : {false, true}) {
     test::EngineHarness h({.pages = 64});
@@ -3714,6 +3770,8 @@ std::span<const test::TestCase> requestsTests() {
       {"testSharedPrefillEvictedPublicationFallsBack", testSharedPrefillEvictedPublicationFallsBack},
       {"testSharedPrefillProducerFailureReleasesWaiters", testSharedPrefillProducerFailureReleasesWaiters},
       {"testSharedPrefillWaiterChangesProducer", testSharedPrefillWaiterChangesProducer},
+      {"testCancelledPromptIsReadOn", testCancelledPromptIsReadOn},
+      {"testCancelledPromptOfAFailedCommandIsNotKept", testCancelledPromptOfAFailedCommandIsNotKept},
       {"testSharedPrefillWaiterCancellationAndDeadline", testSharedPrefillWaiterCancellationAndDeadline},
       {"testSharedPrefillFailedPublicationFallsBack", testSharedPrefillFailedPublicationFallsBack},
       {"testSharedPrefillDoesNotBlockUnrelatedWork", testSharedPrefillDoesNotBlockUnrelatedWork},

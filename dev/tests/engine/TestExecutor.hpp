@@ -596,6 +596,7 @@ public:
             .streamsWeights = streamedExperts};
   }
   bool capturesInDecode() const noexcept override { return decodeStateCaptures; }
+  bool snapshotsAnyPage() const noexcept override { return wholeSnapshots; }
   uint32_t decodeCycles() const noexcept override { return cyclesPerTicket; }
   bool lendPrefill = false;
   struct Borrowed final : StateReservation {};
@@ -917,6 +918,8 @@ public:
   // Its decode cycles capture states (Model::capturesInDecode), as every
   // target that folds its state does (QwenTarget::foldsState).
   bool decodeStateCaptures = true;
+  // A snapshot between planned boundaries is whole (Model::snapshotsAnyPage), as a target without an external draft's.
+  bool wholeSnapshots = false;
   uint32_t deniedReservations = 0;
   std::optional<uint32_t> denyReservationAt;
   uint32_t beginAttempts = 0;

@@ -4068,6 +4068,10 @@ published, which takes its buffers, when memory refuses others, only after its
 command has completed: a request whose command is cancelled, expires or fails
 keeps it, and a retry resumes there. One only on the SSD retires when that
 state lands.
+A split's head and Mistral 5 Nano plan none. There, where the model's state is
+whole at every page (`Model::snapshotsAnyPage`, Mistral 5 Nano's), a cancelled
+request leaves the state its prompt's last command reached, and the same prompt
+sent again meanwhile waits for that command's end instead of starting without it.
 The last stays cached once the replay point is published: a later request that
 shares the prompt up to it, such as another conversation with the same long
 system prompt, resumes there instead of from the start. So does the last one

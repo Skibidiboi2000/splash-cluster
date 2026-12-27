@@ -819,6 +819,8 @@ public:
   finishReply(uint64_t) { return {}; }
   // Copies the state at the request's current page boundary. Null when the governor refuses; the caller may retry.
   [[nodiscard]] virtual std::shared_ptr<const CompositeState> snapshot(uint64_t requestId) = 0;
+  // Whether that state is whole at every page of a prompt, not only at the boundaries of its DraftContextPlan.
+  [[nodiscard]] virtual bool snapshotsAnyPage() const noexcept { return false; }
   // Bytes that staging `pages` pages of history would allocate now.
   [[nodiscard]] virtual uint64_t stagingShortfall(uint64_t, uint32_t) const { return 0; }
   // The hot block cache's floor for `lanes` lanes that decode over Index pages.

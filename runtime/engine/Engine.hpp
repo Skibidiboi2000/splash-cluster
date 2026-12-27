@@ -511,6 +511,14 @@ private:
   // Whether a resident lane has yet to publish a state that this request would start from.
   [[nodiscard]] bool pendingSharedPrefill(Request &request,
                                           uint32_t resumeBoundary) const;
+  // Whether a cancelled request leaves the state its prompt reached, as nothing else would serve the prompt sent again:
+  // where no recovery points are planned (prefillCheckpointTokens).
+  [[nodiscard]] bool keepsCancelledPrompts() const noexcept;
+  // Where the state that a request cancelled in the command of `plan` leaves will stand; zero for none.
+  [[nodiscard]] uint32_t cancelledPromptEnd(const Request &request, const BatchPlan &plan) const;
+  void keepCancelledPrompt(Request &request, uint32_t tokens, double nowMilliseconds);
+  // The tokens a waiter shares with a producer's prompt, compared once a producer.
+  [[nodiscard]] static uint32_t sharedTokens(Request &waiter, const Request &producer);
   // The producer's last unpublished boundary within the prefix that both share.
   [[nodiscard]] static uint32_t awaitedSharedBoundary(Request &waiter, uint32_t resumeBoundary,
                                                       const Request &producer);
@@ -545,6 +553,9 @@ private:
   void publishReachedStateBoundaries(
       Request &request, uint32_t promptProcessed, std::span<const LaneCapture> captures,
       std::span<const std::shared_ptr<const CompositeState>> states, double nowMilliseconds);
+  // Publishes what a prefill command read, and returns the prompt tokens processed.
+  uint32_t publishPrompt(Request &request, const BatchItem &item, const ModelStepResult &result,
+                         std::span<const LaneCapture> captures, double nowMilliseconds);
   // A null `state` is taken from the lane or written from it to disk. False when the state was refused.
   bool publishStateBoundary(Request &request, Request::StateBoundary objective,
                             std::shared_ptr<const CompositeState> state, bool recycled,

@@ -207,6 +207,7 @@ bootstrapConfig(const engine::NativeArguments &arguments) {
     config.resources.cacheRoot = caches / "prefix-cache";
   // Each state inside a prompt makes a split's head wait for its stage: it
   // keeps those a later prompt resumes from, not the recovery points between.
+  // A cancelled prompt leaves its last one (Engine::keepsCancelledPrompts).
   if (!arguments.resources.splitPeer.empty()) config.nativeLoop.engine.prefillCheckpointTokens = 0;
   config.nativeLoop.engine.maxContext = arguments.maxContext;
   config.nativeLoop.engine.scheduling = arguments.scheduling;

@@ -154,8 +154,36 @@ void Engine::submit(EngineRequest value) {
 }
 
 void Engine::cancel(uint64_t id, double now) {
-  if (const auto found = requests_.find(id); found != requests_.end())
-    settle(found->second, {LaneOutcome::Cancelled, {}, 0, now >= found->second.request.deadlineMilliseconds});
+  const auto found = requests_.find(id);
+  if (found == requests_.end())
+    return;
+  Request &active = found->second;
+  // Between two of its commands; one that runs leaves its state as it ends (apply).
+  if (keepsCancelledPrompts() && active.lane && !active.finalized && !active.restore && !active.pendingEnd &&
+      !inFlight(id) && !passCommand_.holds(id) && scheduler_.phase(id) == Phase::Prefill)
+    keepCancelledPrompt(active, scheduler_.promptProcessed(id), now);
+  settle(active, {LaneOutcome::Cancelled, {}, 0, now >= active.request.deadlineMilliseconds});
+}
+
+bool Engine::keepsCancelledPrompts() const noexcept {
+  return !config_.prefillCheckpointTokens && model_.snapshotsAnyPage();
+}
+
+uint32_t Engine::cancelledPromptEnd(const Request &active, const BatchPlan &plan) const {
+  if (!keepsCancelledPrompts() || !active.pendingEnd || active.pendingEnd->outcome != LaneOutcome::Cancelled ||
+      plan.kind != WorkKind::Prefill)
+    return 0;
+  const BatchItem *const item = itemOf(plan.items, active.request.id);
+  const uint32_t end = item ? std::min(item->promptOffset + item->tokenCount, replayStateBoundary(active)) : 0;
+  return end % KvCache::pageTokens ? 0 : end;
+}
+
+void Engine::keepCancelledPrompt(Request &active, uint32_t tokens, double now) {
+  // The replay point's own state serves a prompt read that far.
+  if (!tokens || tokens % KvCache::pageTokens || tokens >= replayStateBoundary(active) ||
+      cache_.stateResident(cache_.blockAt(active.request.id, tokens)))
+    return;
+  static_cast<void>(publishStateBoundary(active, {.tokens = tokens, .disposable = false}, nullptr, false, true, now));
 }
 
 void Engine::stop(uint64_t id) {
@@ -873,6 +901,10 @@ bool Engine::pendingSharedPrefill(Request &active,
   for (const auto &[id, peer] : requests_) {
     if (!peer.lane || peer.request.priority > active.request.priority)
       continue;
+    // A client may send a prompt again before the command of the one it cancelled ends.
+    if (const uint32_t end = pending_ ? cancelledPromptEnd(peer, pending_->plan) : 0;
+        end > resumeBoundary && sharedTokens(active, peer) >= end)
+      return true;
     // Siblings of a peer that restores wait for it rather than read the same state.
     if ((scheduler_.phase(id) != Phase::Prefill && !peer.restore) || peer.pendingEnd)
       continue;
@@ -882,17 +914,20 @@ bool Engine::pendingSharedPrefill(Request &active,
   return false;
 }
 
+uint32_t Engine::sharedTokens(Request &waiter, const Request &producer) {
+  if (waiter.sharedPrefix.first != producer.admission)
+    waiter.sharedPrefix = {producer.admission, sharedPrefillBoundary(waiter, producer)};
+  return waiter.sharedPrefix.second;
+}
+
 uint32_t Engine::awaitedSharedBoundary(Request &waiter, uint32_t resumeBoundary,
                                        const Request &producer) {
   const auto remaining =
       std::span(producer.stateBoundaries).subspan(producer.stateBoundaryCursor);
   if (remaining.empty() || remaining.back().tokens <= resumeBoundary)
     return 0;
-  const auto &[admission, shared] = waiter.sharedPrefix;
-  if (admission != producer.admission)
-    waiter.sharedPrefix = {producer.admission, sharedPrefillBoundary(waiter, producer)};
-  const auto past =
-      std::ranges::upper_bound(remaining, shared, {}, &Request::StateBoundary::tokens);
+  const auto past = std::ranges::upper_bound(remaining, sharedTokens(waiter, producer), {},
+                                             &Request::StateBoundary::tokens);
   if (past == remaining.begin() || std::prev(past)->tokens <= resumeBoundary)
     return 0;
   return std::prev(past)->tokens;
@@ -1347,6 +1382,18 @@ void Engine::publishReachedStateBoundaries(
     discardPendingStateBoundaries(active);
 }
 
+uint32_t Engine::publishPrompt(Request &active, const BatchItem &item, const ModelStepResult &result,
+                               std::span<const LaneCapture> captures, double now) {
+  const uint32_t processed = item.promptOffset + result.consumedPromptTokens;
+  // The model captured every state but one taken from the lane, the last.
+  const bool fromLane = !captures.empty() && captures.back().fromLane;
+  if (result.capturedStates.size() + fromLane != captures.size())
+    throw std::logic_error("model returned mismatched captured states");
+  publishCommittedBlocks(active, processed);
+  publishReachedStateBoundaries(active, processed, captures, result.capturedStates, now);
+  return processed;
+}
+
 bool Engine::publishStateBoundary(Request &active, Request::StateBoundary objective,
                                   std::shared_ptr<const CompositeState> state, bool recycled,
                                   bool fromLane, double now) {
@@ -1732,6 +1779,7 @@ void Engine::apply(const Pending &command, std::span<const ModelStepResult> resu
       if (outOfVocabulary != result.outputTokens.end())
         invalid = "model emitted out-of-vocabulary token " + std::to_string(*outOfVocabulary);
     }
+    const bool sound = invalid.empty() && result.unreadableKvBlocks.empty();
     // Unreadable KV says nothing of the restored state; any other invalid result may come from a damaged one.
     if (!result.unreadableKvBlocks.empty()) {
       deferEnd(active, {LaneOutcome::KvUnreadable, std::string(kKvUnreadableMessage)});
@@ -1746,7 +1794,9 @@ void Engine::apply(const Pending &command, std::span<const ModelStepResult> resu
     }
     active.unprovenState.reset();
     if (active.pendingEnd) {
-      // An ended request must not publish state or emit its output.
+      // An ended request emits no output, and publishes only a cancelled prompt's state.
+      if (sound && cancelledPromptEnd(active, plan))
+        keepCancelledPrompt(active, publishPrompt(active, item, result, captures[index], now), now);
       schedulerResults.push_back({active.request.id,
                                   result.consumedPromptTokens, true,
                                   result.nextDecodeStage});
@@ -1756,19 +1806,10 @@ void Engine::apply(const Pending &command, std::span<const ModelStepResult> resu
       throw std::logic_error("model reported more uncommitted tokens than output");
     }
     if (plan.kind == WorkKind::Prefill) {
-      const uint32_t promptProcessed =
-          item.promptOffset + result.consumedPromptTokens;
       batch.inputTokens += result.consumedPromptTokens;
+      const uint32_t promptProcessed = publishPrompt(active, item, result, captures[index], now);
       if (item.promptOffset < active.suspendedAt)
         counters_.resourceReplayTokens += std::min(promptProcessed, *active.suspendedAt) - item.promptOffset;
-      // The model captured every state but one taken from the lane, the last.
-      const std::vector<LaneCapture> &reached = captures[index];
-      const bool fromLane = !reached.empty() && reached.back().fromLane;
-      if (result.capturedStates.size() + fromLane != reached.size())
-        throw std::logic_error("model returned mismatched captured states");
-      publishCommittedBlocks(active, promptProcessed);
-      publishReachedStateBoundaries(active, promptProcessed, captures[index],
-                                    result.capturedStates, now);
       // A replay may repeat a prefix already reported.
       const uint32_t processed = std::min(promptProcessed, active.promptTokens);
       if (active.request.returnProgress &&
