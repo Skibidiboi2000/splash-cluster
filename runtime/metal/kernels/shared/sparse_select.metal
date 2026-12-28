@@ -9,20 +9,6 @@ using namespace mpp::tensor_ops;
 
 namespace {
 
-struct SparseSelectHeader {
-  uint prefix;      // Matched prefix bits (top 11 or top 22 bits).
-  uint mask;        // Bitmask of matched prefix (0xffe00000 or 0xfffffc00).
-  uint wanted;      // Needed elements from the threshold bin.
-  uint bin_count;   // Total elements in the threshold bin.
-  uint above_total; // Total elements strictly above the threshold bin.
-  uint refined;     // 0 = 11-bit prefix, 1 = 22-bit refined prefix.
-  uint pad0;
-  uint pad1;
-  // Offset 32: atomic cursors for lock-free gather.
-  uint gt_cursor;
-  uint cand_cursor;
-};
-
 inline device uchar *sparse_row_scratch_by(device uchar *scratch, uint row_scratch_bytes, uint row) {
   return scratch + ulong(row) * row_scratch_bytes;
 }
@@ -120,6 +106,179 @@ inline void bitonic_sort_2048(threadgroup uint *buf, uint n_pow2, uint tid, uint
     }
     threadgroup_barrier(mem_flags::mem_threadgroup);
   }
+}
+
+// The order key at rank `rank` (1 = largest) of the sample in `sample`, in
+// two radix passes over threadgroup memory: the top 11 bits, then the next 11.
+// The lower 10 bits of the key are left zero, so the returned cutoff is at or
+// below the rank key: the list holds at least the rank's survivors.
+inline uint sparse_sample_rank_key(threadgroup uint *sample, uint rank, uint tid, uint lane, uint sg,
+                                   threadgroup atomic_uint (&hist)[SPARSE_SELECT_BINS],
+                                   threadgroup uint (&sg_sums)[8], threadgroup uint (&state)[4]) {
+  // {prefix, mask, rem, bin_total}: the state the finding thread publishes.
+  if (!tid) {
+    state[0] = 0u;
+    state[1] = 0u;
+    state[2] = rank;
+    state[3] = SPARSE_SELECT_SAMPLE_KEYS;
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  constexpr uint kShifts[2] = {21u, 10u};
+  constexpr uint kWidths[2] = {11u, 11u};
+  for (uint pass = 0; pass < 2 && state[2] < state[3]; ++pass) {
+    const uint shift = kShifts[pass], nbins = 1u << kWidths[pass], bmask = nbins - 1u;
+    const uint prefix = state[0], mask = state[1], rem = state[2];
+    for (uint i = tid; i < nbins; i += SPARSE_SELECT_THREADS)
+      atomic_store_explicit(&hist[i], 0u, memory_order_relaxed);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint i = tid; i < SPARSE_SELECT_SAMPLE_KEYS; i += SPARSE_SELECT_THREADS) {
+      const uint key = sample[i];
+      if ((key & mask) == prefix)
+        atomic_fetch_add_explicit(&hist[(key >> shift) & bmask], 1u, memory_order_relaxed);
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    const uint per = nbins / SPARSE_SELECT_THREADS;
+    uint run = 0u;
+    for (uint j = 0; j < per; ++j) run += atomic_load_explicit(&hist[nbins - 1u - (tid * per + j)], memory_order_relaxed);
+    const uint inclusive = simd_prefix_inclusive_sum(run);
+    if (lane == 31) sg_sums[sg] = inclusive;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    uint above = inclusive - run;
+    for (uint g = 0; g < sg; ++g) above += sg_sums[g];
+    if (above < rem && above + run >= rem) {
+      uint acc = above;
+      for (uint j = 0; j < per; ++j) {
+        const uint bin = nbins - 1u - (tid * per + j);
+        const uint count = atomic_load_explicit(&hist[bin], memory_order_relaxed);
+        if (acc < rem && acc + count >= rem) {
+          state[0] = prefix | (bin << shift);
+          state[1] = mask | (bmask << shift);
+          state[2] = rem - acc;
+          state[3] = count;
+          break;
+        }
+        acc += count;
+      }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+  }
+  return state[0];
+}
+
+// Per row: the order-key cutoff at the sample rank that aims at
+// SPARSE_SELECT_SAMPLE_TARGET * top_k survivors of the row.
+inline void sparse_select_sample_core(device const float *scores, device uchar *scratch, uint score_stride,
+                                      uint top_k, uint row_scratch_bytes, uint length, uint row, uint tid, uint lane,
+                                      uint sg, threadgroup uint (&sample)[SPARSE_SELECT_SAMPLE_KEYS],
+                                      threadgroup atomic_uint (&hist)[SPARSE_SELECT_BINS],
+                                      threadgroup uint (&sg_sums)[8], threadgroup uint (&state)[4]) {
+  device uchar *row_scratch = sparse_row_scratch_by(scratch, row_scratch_bytes, row);
+  device const float *s = scores + ulong(row) * score_stride;
+  if (length <= SPARSE_SELECT_SAMPLE_KEYS) {
+    for (uint i = tid; i < SPARSE_SELECT_SAMPLE_KEYS; i += SPARSE_SELECT_THREADS)
+      sample[i] = i < length ? sparse_score_key(s[i]) : 0u;
+  } else {
+    for (uint i = tid; i < SPARSE_SELECT_SAMPLE_KEYS; i += SPARSE_SELECT_THREADS)
+      sample[i] = sparse_score_key(s[sparse_select_sample_run(i / SPARSE_SELECT_SAMPLE_RUN, length) +
+                                     i % SPARSE_SELECT_SAMPLE_RUN]);
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  const ulong scaled = ulong{SPARSE_SELECT_SAMPLE_TARGET} * top_k * SPARSE_SELECT_SAMPLE_KEYS;
+  const uint rank = static_cast<uint>(
+      min(ulong{length}, min(ulong{SPARSE_SELECT_SAMPLE_KEYS}, max(1ul, (scaled + length / 2u) / length))));
+  const uint cutoff = sparse_sample_rank_key(sample, rank, tid, lane, sg, hist, sg_sums, state);
+  if (!tid) {
+    device SparseSelectHeader *hdr = sparse_row_header(row_scratch);
+    hdr->cutoff = cutoff;
+    atomic_store_explicit(sparse_row_gt_cursor(row_scratch), 0u, memory_order_relaxed);
+    atomic_store_explicit(sparse_row_cand_cursor(row_scratch), 0u, memory_order_relaxed);
+  }
+}
+
+// Per shard: compacts the row's keys at or above the sample cutoff into its
+// candidate list, of which sparse_select_decide takes the length.
+inline void sparse_select_compact_core(device const float *scores, device uchar *scratch, uint score_stride,
+                                       uint shards, uint row_scratch_bytes, uint length, uint shard,
+                                       uint row, uint tid, uint lane) {
+  device uchar *row_scratch = sparse_row_scratch_by(scratch, row_scratch_bytes, row);
+  const uint cutoff = sparse_row_header(row_scratch)->cutoff;
+  device uint2 *cands = sparse_row_cands_by(row_scratch, shards);
+  device atomic_uint *cand_cursor = sparse_row_cand_cursor(row_scratch);
+  const uint chunk = ((length + shards - 1u) / shards + 3u) & ~3u;
+  const uint start = min(shard * chunk, length);
+  const uint end = min(start + chunk, length);
+  device const float *s = scores + ulong(row) * score_stride;
+  auto emit = [&](uint idx, uint key, bool valid) {
+    const bool take = valid && key >= cutoff;
+    const uint mask = uint(static_cast<simd_vote::vote_t>(simd_ballot(take)));
+    if (!mask) return;
+    uint base = 0;
+    if (!lane) base = atomic_fetch_add_explicit(cand_cursor, popcount(mask), memory_order_relaxed);
+    base = simd_broadcast_first(base);
+    if (take) {
+      const uint pos = base + popcount(mask & ((1u << lane) - 1u));
+      if (pos < SPARSE_SELECT_MAX_CANDS) cands[pos] = uint2(key, idx);
+    }
+  };
+  if (start < end) {
+    const uint count = end - start;
+    if ((reinterpret_cast<ulong>(s + start) & 15u) == 0u) {
+      const uint quads = count / 4;
+      device const float4 *s4 = reinterpret_cast<device const float4 *>(s + start);
+      const uint iters = (quads + SPARSE_SELECT_THREADS - 1u) / SPARSE_SELECT_THREADS;
+      for (uint it = 0; it < iters; ++it) {
+        const uint q = it * SPARSE_SELECT_THREADS + tid;
+        const bool valid = q < quads;
+        const float4 vals = valid ? s4[q] : float4(0.0f);
+#pragma unroll
+        for (uint c = 0; c < 4; ++c)
+          emit(start + q * 4 + c, valid ? sparse_score_key(vals[c]) : 0u, valid);
+      }
+      const uint tail = start + quads * 4 + tid;
+      emit(tail, tail < end ? sparse_score_key(s[tail]) : 0u, tail < end);
+    } else {
+      const uint iters = (count + SPARSE_SELECT_THREADS - 1u) / SPARSE_SELECT_THREADS;
+      for (uint it = 0; it < iters; ++it) {
+        const uint idx = start + it * SPARSE_SELECT_THREADS + tid;
+        emit(idx, idx < end ? sparse_score_key(s[idx]) : 0u, idx < end);
+      }
+    }
+  }
+}
+
+// One threadgroup, once every shard's compaction ended: a row whose list holds top_k keys and did not overflow
+// selects from it. Any other needs the full path, whose grids at row 0's header are else empty.
+inline void sparse_select_decide_core(device uchar *scratch, constant SparseSelectDecideParams &p, uint tid,
+                                      threadgroup atomic_uint &any) {
+  if (!tid) atomic_store_explicit(&any, 0u, memory_order_relaxed);
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  for (uint row = tid; row < p.rows; row += SPARSE_SELECT_THREADS) {
+    device uchar *row_scratch = sparse_row_scratch_by(scratch, p.row_scratch_bytes, row);
+    device SparseSelectHeader *hdr = sparse_row_header(row_scratch);
+    const uint total = atomic_load_explicit(sparse_row_cand_cursor(row_scratch), memory_order_relaxed);
+    const bool whole = total >= p.top_k && total <= SPARSE_SELECT_MAX_CANDS;
+    hdr->fallback = !whole;
+    if (whole) {
+      hdr->prefix = 0u;
+      hdr->mask = 0u;
+      hdr->wanted = p.top_k;
+      hdr->bin_count = total;
+      hdr->above_total = 0u;
+      hdr->refined = 2u;
+    } else {
+      atomic_store_explicit(&any, 1u, memory_order_relaxed);
+    }
+  }
+  threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (tid) return;
+  const uint full = atomic_load_explicit(&any, memory_order_relaxed);
+  device SparseSelectHeader *hdr = sparse_row_header(scratch);
+  hdr->grid_sharded[0] = full * p.shards;
+  hdr->grid_sharded[1] = full * p.rows;
+  hdr->grid_sharded[2] = full;
+  hdr->grid_rows[0] = full * p.rows;
+  hdr->grid_rows[1] = full;
+  hdr->grid_rows[2] = full;
 }
 
 inline void sparse_select_hist_core(device const float *scores, device uchar *scratch, uint score_stride, uint shards,
@@ -389,8 +548,9 @@ inline void sparse_select_finalize_core(device const float *scores, device uint 
                                         threadgroup SparseSelectScratch &tg, threadgroup uint (&sort_buf)[SPARSE_KEYS]) {
   device uchar *row_scratch = sparse_row_scratch_by(scratch, row_scratch_bytes, row);
   device const SparseSelectHeader *hdr = sparse_row_header(row_scratch);
+  const bool sampled = hdr->refined == 2u;
   const uint wanted = hdr->wanted, bin_count = hdr->bin_count, above_total = hdr->above_total;
-  const bool take_all = wanted == bin_count;
+  const bool take_all = !sampled && wanted == bin_count;
   device uint *out = positions + ulong(dst_row) * top_k;
 
   if (!take_all && bin_count > SPARSE_SELECT_MAX_CANDS) {
@@ -402,7 +562,32 @@ inline void sparse_select_finalize_core(device const float *scores, device uint 
     device const uint2 *cands = sparse_row_cands_by(row_scratch, shards);
     uint threshold = hdr->prefix, mask = hdr->mask, rem = wanted;
     bool all = false;
-    if (hdr->refined) {
+    if (sampled) {
+      constexpr int shifts[4] = {24, 16, 8, 0};
+      for (uint pass = 0; pass < 4 && !all; ++pass) {
+        const int shift = shifts[pass];
+        atomic_store_explicit(&tg.bins[tid], 0u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint i = tid; i < bin_count; i += SPARSE_SELECT_THREADS) {
+          const uint key = cands[i].x;
+          if ((key & mask) == threshold)
+            atomic_fetch_add_explicit(&tg.bins[(key >> shift) & 255u], 1u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint count = atomic_load_explicit(&tg.bins[255 - tid], memory_order_relaxed);
+        const uint above = sparse_prefix(count, tg, lane, sg);
+        if (above < rem && above + count >= rem) {
+          tg.digit = 255 - tid;
+          tg.remaining = rem - above;
+          tg.count = count;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        threshold |= tg.digit << shift;
+        mask |= 255u << shift;
+        rem = tg.remaining;
+        all = (rem == tg.count);
+      }
+    } else if (hdr->refined) {
       constexpr int shifts[2] = {5, 0};
       for (uint pass = 0; pass < 2 && !all; ++pass) {
         const int shift = shifts[pass];
@@ -558,6 +743,63 @@ kernel void sparse_select_hist_batch(device const float *scores [[buffer(0)]],
   threadgroup atomic_uint hist[2][SPARSE_SELECT_BINS];
   sparse_select_hist_core(scores, scratch, p.score_stride, p.shards, p.row_scratch_bytes,
                           p.lengths[group.y], group.x, group.y, tid, lane, hist);
+}
+
+kernel void sparse_select_sample(device const float *scores [[buffer(0)]],
+                                 device uchar *scratch [[buffer(1)]],
+                                 constant SparseSelectParams &p [[buffer(2)]],
+                                 uint row [[threadgroup_position_in_grid]],
+                                 uint tid [[thread_index_in_threadgroup]],
+                                 uint lane [[thread_index_in_simdgroup]],
+                                 uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup uint sample[SPARSE_SELECT_SAMPLE_KEYS];
+  threadgroup atomic_uint hist[SPARSE_SELECT_BINS];
+  threadgroup uint sg_sums[8];
+  threadgroup uint state[4];
+  sparse_select_sample_core(scores, scratch, p.score_stride, p.top_k, p.row_scratch_bytes,
+                            p.first_position + row + 1u, row, tid, lane, sg, sample, hist, sg_sums, state);
+}
+
+kernel void sparse_select_sample_batch(device const float *scores [[buffer(0)]],
+                                       device uchar *scratch [[buffer(1)]],
+                                       constant SparseBatchSelectParams &p [[buffer(2)]],
+                                       uint row [[threadgroup_position_in_grid]],
+                                       uint tid [[thread_index_in_threadgroup]],
+                                       uint lane [[thread_index_in_simdgroup]],
+                                       uint sg [[simdgroup_index_in_threadgroup]]) {
+  threadgroup uint sample[SPARSE_SELECT_SAMPLE_KEYS];
+  threadgroup atomic_uint hist[SPARSE_SELECT_BINS];
+  threadgroup uint sg_sums[8];
+  threadgroup uint state[4];
+  sparse_select_sample_core(scores, scratch, p.score_stride, p.top_k, p.row_scratch_bytes, p.lengths[row], row, tid,
+                            lane, sg, sample, hist, sg_sums, state);
+}
+
+kernel void sparse_select_compact(device const float *scores [[buffer(0)]],
+                                  device uchar *scratch [[buffer(1)]],
+                                  constant SparseSelectParams &p [[buffer(2)]],
+                                  uint2 group [[threadgroup_position_in_grid]],
+                                  uint tid [[thread_index_in_threadgroup]],
+                                  uint lane [[thread_index_in_simdgroup]]) {
+  sparse_select_compact_core(scores, scratch, p.score_stride, p.shards, p.row_scratch_bytes,
+                             p.first_position + group.y + 1u, group.x, group.y, tid, lane);
+}
+
+kernel void sparse_select_compact_batch(device const float *scores [[buffer(0)]],
+                                        device uchar *scratch [[buffer(1)]],
+                                        constant SparseBatchSelectParams &p [[buffer(2)]],
+                                        uint2 group [[threadgroup_position_in_grid]],
+                                        uint tid [[thread_index_in_threadgroup]],
+                                        uint lane [[thread_index_in_simdgroup]]) {
+  sparse_select_compact_core(scores, scratch, p.score_stride, p.shards, p.row_scratch_bytes,
+                             p.lengths[group.y], group.x, group.y, tid, lane);
+}
+
+kernel void sparse_select_decide(device uchar *scratch [[buffer(0)]],
+                                 constant SparseSelectDecideParams &p [[buffer(1)]],
+                                 uint tid [[thread_index_in_threadgroup]]) {
+  threadgroup atomic_uint any;
+  sparse_select_decide_core(scratch, p, tid, any);
 }
 
 kernel void sparse_select_thresh(device uchar *scratch [[buffer(0)]],

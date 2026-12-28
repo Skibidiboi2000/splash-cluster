@@ -15,11 +15,9 @@ uint32_t selectShards(uint64_t keys, uint32_t rows, uint32_t topK, bool hasScrat
   return std::clamp<uint32_t>(std::min(byLength, perRowCap), 1u, SPARSE_SELECT_MAX_SHARDS);
 }
 
-uint32_t rowScratchBytes(uint32_t shards) noexcept {
-  const uint64_t hists = uint64_t{shards} * SPARSE_SELECT_BINS * sizeof(uint32_t);
-  const uint64_t cands = uint64_t{SPARSE_SELECT_MAX_CANDS} * 2u * sizeof(uint32_t);
-  return static_cast<uint32_t>(SPARSE_SELECT_HEADER_BYTES + hists + cands);
-}
+bool sampledSelect(uint64_t keys) noexcept { return keys > SPARSE_SELECT_SAMPLED_KEYS; }
+
+uint32_t rowScratchBytes(uint32_t shards) noexcept { return sparse_select_row_bytes(shards); }
 
 } // namespace
 
@@ -45,6 +43,25 @@ void SparseSelect::add(metal::CommandGraph &graph, metal::MetalBuffer scores, me
     p.shards = shards;
     p.row_scratch_bytes = rowScratchBytes(shards);
     requireBytes(scratch, uint64_t{rows} * p.row_scratch_bytes, "sparse selection scratch");
+    if (sampledSelect(keys)) {
+      graph.add("sparse_select_sample", {scores, scratch}, p, {rows, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_compact", {scores, scratch}, p, {shards, rows, 1}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_decide", {scratch}, SparseSelectDecideParams{p.top_k, shards, rows, p.row_scratch_bytes},
+                {1, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_hist", {scores, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_thresh", {scratch}, p, {rows, 1, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_ROWS_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_refine_hist", {scores, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_refine_thresh", {scratch}, p, {rows, 1, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_ROWS_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_gather", {scores, positions, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_finalize", {scores, positions, scratch}, p, {rows, 1, 1},
+                {SPARSE_SELECT_THREADS, 1, 1});
+      return;
+    }
     graph.add("sparse_select_hist", {scores, scratch}, p, {shards, rows, 1}, {SPARSE_SELECT_THREADS, 1, 1});
     graph.add("sparse_select_thresh", {scratch}, p, {rows, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
     graph.add("sparse_select_refine_hist", {scores, scratch}, p, {shards, rows, 1}, {SPARSE_SELECT_THREADS, 1, 1});
@@ -78,6 +95,26 @@ void SparseSelect::addBatch(metal::CommandGraph &graph, metal::MetalBuffer score
     p.shards = shards;
     p.row_scratch_bytes = rowScratchBytes(shards);
     requireBytes(scratch, uint64_t{rows} * p.row_scratch_bytes, "batched sparse selection scratch");
+    if (sampledSelect(maxKeys)) {
+      graph.add("sparse_select_sample_batch", {scores, scratch}, p, {rows, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_compact_batch", {scores, scratch}, p, {shards, rows, 1},
+                {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_decide", {scratch}, SparseSelectDecideParams{p.top_k, shards, rows, p.row_scratch_bytes},
+                {1, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_hist_batch", {scores, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_thresh_batch", {scratch}, p, {rows, 1, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_ROWS_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_refine_hist_batch", {scores, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_refine_thresh_batch", {scratch}, p, {rows, 1, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_ROWS_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_gather_batch", {scores, positions, scratch}, p, {shards, rows, 1},
+                metal::IndirectGrid{scratch, SPARSE_SELECT_GRID_SHARDED_OFFSET}, {SPARSE_SELECT_THREADS, 1, 1});
+      graph.add("sparse_select_finalize_batch", {scores, positions, scratch}, p, {rows, 1, 1},
+                {SPARSE_SELECT_THREADS, 1, 1});
+      return;
+    }
     graph.add("sparse_select_hist_batch", {scores, scratch}, p, {shards, rows, 1}, {SPARSE_SELECT_THREADS, 1, 1});
     graph.add("sparse_select_thresh_batch", {scratch}, p, {rows, 1, 1}, {SPARSE_SELECT_THREADS, 1, 1});
     graph.add("sparse_select_refine_hist_batch", {scores, scratch}, p, {shards, rows, 1},

@@ -208,10 +208,16 @@ OWN: tuple[tuple[str, str, str], ...] = (
     ),
     ("pixtral_swiglu", "gate", "each thread rewrites its own element"),
     (
-        "sparse_select_thresh* sparse_select_refine_* sparse_select_gather*",
+        "sparse_select_sample* sparse_select_compact* sparse_select_thresh* sparse_select_refine_*"
+        " sparse_select_gather*",
         "scratch",
         "a pass reads what the dispatch before it left of its row and writes its"
         " own header, shard histogram, or atomically claimed candidate slots",
+    ),
+    (
+        "sparse_select_decide",
+        "scratch",
+        "one threadgroup reads its rows' fallback flags and writes their grids",
     ),
     (
         "sparse_select_finalize*",
