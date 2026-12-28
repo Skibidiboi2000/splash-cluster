@@ -28,11 +28,12 @@ uint32_t mqaSplitCount(uint32_t maxKeys, uint32_t rows) noexcept {
 }
 }
 
-HybridText::HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t context)
+HybridText::HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t context, uint32_t draftWindow)
     : backend_(backend), mma_(KernelCalibration::of(backend.capabilities()).simdgroupMma),
       linear_(backend.capabilities()),
-      planeLinear_(backend.capabilities(), Int8Activations::Off, StepKind::Decode), capacity_(rows), context_(context) {
-  if (!rows || rows > 8192 || !context || context > 1048576)
+      planeLinear_(backend.capabilities(), Int8Activations::Off, StepKind::Decode), capacity_(rows), context_(context),
+      draftWindow_(draftWindow) {
+  if (!rows || rows > 8192 || !context || context > 1048576 || draftWindow < SPARSE_KEYS)
     throw std::invalid_argument("invalid hybrid workspace");
   const auto bytes = [&](uint64_t size) {
     auto buffer = backend.allocateBuffer(size, metal::BufferStorage::Shared, "hybrid text scratch");
@@ -682,6 +683,18 @@ void HybridText::attention(CommandGraph &graph, const SparseWeights &w, const Sp
     if (lane.position + lane.rows > SPARSE_KEYS) anySparse = true;
   }
   if (!totalRows || totalRows > capacity_) throw std::invalid_argument("invalid sparse attention range");
+  // The draft's lanes count their positions from a page near its window's start, through the rest of their page tables.
+  std::vector<AttentionLane> windowed;
+  if (pass == SparsePass::Prediction) {
+    windowed.assign(lanes.begin(), lanes.end());
+    for (AttentionLane &lane : windowed) {
+      if (lane.position <= draftWindow_) continue;
+      const uint32_t before = (lane.position - draftWindow_) / SPLASH_TARGET_KV_BLOCK_TOKENS;
+      lane.position -= before * SPLASH_TARGET_KV_BLOCK_TOKENS;
+      lane.pages = backend_.view(lane.pages, uint64_t{before} * 4, lane.pages.sizeBytes() - uint64_t{before} * 4);
+    }
+    lanes = windowed;
+  }
   const bool fp8Kv = static_cast<bool>(cache.keyScales);
   // Predictor KV at logical position k = i - 1 depends on token i, so storing
   // it at physical slot k + 1 = i keeps every token's target and predictor KV

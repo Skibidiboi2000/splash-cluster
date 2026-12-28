@@ -117,7 +117,9 @@ struct SparseHistory final {
 // layer's residuals in place. The routed path's input survives the mixer.
 class HybridText final {
 public:
-  HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t context);
+  // The latest positions the draft's attention searches, whose key search would else take longer than its block.
+  static constexpr uint32_t kDraftWindow = 32768;
+  HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t context, uint32_t draftWindow = kDraftWindow);
   [[nodiscard]] std::span<const metal::MetalBuffer> scratchBuffers() const noexcept { return scratch_; }
   void initializeConstants() const noexcept;
   // Allocates the scratch ops::Linear needs for `matrices`, those with planes, before scratchBuffers() is read.
@@ -229,7 +231,7 @@ private:
   [[nodiscard]] static const QuantizedSegment &draftHeadPlanes(const TextMatrix &head);
   Linear planeLinear_;
   LinearScratch planeScratch_;
-  uint32_t capacity_, context_;
+  uint32_t capacity_, context_, draftWindow_;
   metal::MetalBuffer zeros_, expanded_, latent_, logits_, routes_, grouped_, tileDescs_, hostOut_, groupedLatent_, scales_,
       expertHidden_, expertOut_, routedOut_, unpacked_;
   metal::MetalBuffer queries_, keys_, values_, indexQ_, indexK_, indexHeads_, scores_, positions_;
