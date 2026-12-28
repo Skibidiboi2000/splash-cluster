@@ -158,11 +158,20 @@ void Engine::cancel(uint64_t id, double now) {
   if (found == requests_.end())
     return;
   Request &active = found->second;
-  // Between two of its commands; one that runs leaves its state as it ends (apply).
-  if (keepsCancelledPrompts() && active.lane && !active.finalized && !active.restore && !active.pendingEnd &&
-      !inFlight(id) && !passCommand_.holds(id) && scheduler_.phase(id) == Phase::Prefill)
+  LaneEnd end{LaneOutcome::Cancelled, {}, 0, now >= active.request.deadlineMilliseconds};
+  // Between two of its commands; one that runs leaves its state as it ends (apply). Room for the state may have to be
+  // made, which another lane's command in flight forbids: the request then ends after it (settleEndedBetweenPasses).
+  if (!active.finalized && !active.restore && !active.pendingEnd && !inFlight(id) && leavesPrompt(active)) {
+    if (pending_)
+      return deferEnd(active, std::move(end));
     keepCancelledPrompt(active, scheduler_.promptProcessed(id), now);
-  settle(active, {LaneOutcome::Cancelled, {}, 0, now >= active.request.deadlineMilliseconds});
+  }
+  settle(active, std::move(end));
+}
+
+bool Engine::leavesPrompt(const Request &active) const {
+  const uint64_t id = active.request.id;
+  return keepsCancelledPrompts() && active.lane && !passCommand_.holds(id) && scheduler_.phase(id) == Phase::Prefill;
 }
 
 bool Engine::keepsCancelledPrompts() const noexcept {
@@ -365,6 +374,8 @@ bool Engine::tick(double now) {
     pending_.reset();
     std::vector<ModelStepResult> results = command.ticket->wait();
     apply(command, results, now - command.startedMilliseconds, now);
+    // Before a prompt sent again is admitted.
+    settleEndedBetweenPasses(now);
     // The time counts from the end of the pause before, so that pauses do not compound.
     if (gpuShare_ < 100) {
       gpuShareOwedMilliseconds_ += (now - command.startedMilliseconds) * (100.0 / gpuShare_ - 1.0);
@@ -421,7 +432,7 @@ bool Engine::tick(double now) {
     }
   } const tickEnd{*this};
   for (;;) {
-    settleEndedBetweenPasses();
+    settleEndedBetweenPasses(now);
     const std::vector<LaneShape> shapes = laneShapes();
     const PlanInputs in{.excluded = excluded,
                         .shapes = shapes,
@@ -1951,10 +1962,14 @@ bool Engine::yieldsEndedLanes(const Request &lane) {
   return true;
 }
 
-void Engine::settleEndedBetweenPasses() {
+void Engine::settleEndedBetweenPasses(double now) {
   for (auto &[id, active] : requests_)
-    if (active.pendingEnd && !active.finalized && !active.restore && !inFlight(id) && !passCommand_.holds(id))
-      settle(active, *std::exchange(active.pendingEnd, std::nullopt));
+    if (active.pendingEnd && !active.finalized && !active.restore && !inFlight(id) && !passCommand_.holds(id)) {
+      const LaneEnd end = *std::exchange(active.pendingEnd, std::nullopt);
+      if (end.outcome == LaneOutcome::Cancelled && leavesPrompt(active))
+        keepCancelledPrompt(active, scheduler_.promptProcessed(id), now);
+      settle(active, end);
+    }
 }
 
 void Engine::settleEnded(std::span<const uint64_t> lanes) {

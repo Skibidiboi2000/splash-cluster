@@ -516,6 +516,8 @@ private:
   [[nodiscard]] bool keepsCancelledPrompts() const noexcept;
   // Where the state that a request cancelled in the command of `plan` leaves will stand; zero for none.
   [[nodiscard]] uint32_t cancelledPromptEnd(const Request &request, const BatchPlan &plan) const;
+  // Whether that state is the lane's, between two commands of its prompt.
+  [[nodiscard]] bool leavesPrompt(const Request &request) const;
   void keepCancelledPrompt(Request &request, uint32_t tokens, double nowMilliseconds);
   // The tokens a waiter shares with a producer's prompt, compared once a producer.
   [[nodiscard]] static uint32_t sharedTokens(Request &waiter, const Request &producer);
@@ -600,7 +602,7 @@ private:
   // Pages to leave free for waiting claims ranked ahead of this request's.
   [[nodiscard]] std::array<uint32_t, kv::kPageForms> heldPages(const Request &request) const;
   // Before every plan: a take inside the ledger may not settle a lane that ended.
-  void settleEndedBetweenPasses();
+  void settleEndedBetweenPasses(double nowMilliseconds);
   // After their command was given up.
   void settleEnded(std::span<const uint64_t> lanes);
   // The parts of the time to first token: holds() charges the time since the last tick to what held each request.

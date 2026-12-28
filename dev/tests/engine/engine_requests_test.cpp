@@ -351,6 +351,44 @@ void testCancelledPromptIsReadOn() {
     }
 }
 
+// A state's room may have to be made, which waits for the command in flight: a prompt cancelled beside another lane's
+// command leaves its state once that ended.
+void testCancelledPromptBesideACommandIsReadOn() {
+  test::EngineHarness h({.pages = 1024,
+                         .engine = {.prefillCheckpointTokens = 0},
+                         .shape = [](Executor &model) {
+                           test::commandShape(2048)(model);
+                           model.wholeSnapshots = true;
+                         }});
+  // An earlier conversation, whose state makes room.
+  h.engine.submit(request(1, std::vector<uint32_t>(100, 5)));
+  h.runUntilIdle();
+  const std::vector<uint32_t> prompt(12001, 7);
+  EngineRequest background = request(2, prompt);
+  background.priority = RequestPriority::Background;
+  h.engine.submit(background);
+  h.runUntil([&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && !h.engine.commandInFlight(); },
+             "the prompt did not read two commands");
+  const auto hold = h.model.holdPrefillUntil = std::make_shared<std::atomic<bool>>(false);
+  h.engine.submit(request(3, {9, 9, 9}));
+  h.runUntil([&] { return h.engine.commandInFlight(); }, "no command ran beside the prompt");
+  // Every state the model may hold is taken.
+  h.model.statesLacked = [] { return std::optional<uint32_t>(1); };
+  h.model.deniedReservations = 1;
+  const uint32_t snapshots = h.model.snapshots;
+  h.engine.cancel(2, h.now());
+  require(h.engine.commandInFlight() && h.model.snapshots == snapshots,
+          "a cancelled prompt's state was taken while a command was in flight");
+  *hold = true;
+  h.runUntilIdle();
+  require(h.engine.snapshot().cancelled == 1 && h.engine.snapshot().completed == 2, "a request ended otherwise");
+  h.model.statesLacked = {};
+  h.engine.submit(request(4, prompt));
+  h.runUntilIdle();
+  require(h.events.starts.back() >= 4096 && h.events.starts.back() % 2048 == 0,
+          "a prompt sent again did not read on where the cancelled one stopped");
+}
+
 // A command whose result fails leaves no state, whoever ended its request.
 void testCancelledPromptOfAFailedCommandIsNotKept() {
   test::EngineHarness h({.pages = 1024,
@@ -3771,6 +3809,7 @@ std::span<const test::TestCase> requestsTests() {
       {"testSharedPrefillProducerFailureReleasesWaiters", testSharedPrefillProducerFailureReleasesWaiters},
       {"testSharedPrefillWaiterChangesProducer", testSharedPrefillWaiterChangesProducer},
       {"testCancelledPromptIsReadOn", testCancelledPromptIsReadOn},
+      {"testCancelledPromptBesideACommandIsReadOn", testCancelledPromptBesideACommandIsReadOn},
       {"testCancelledPromptOfAFailedCommandIsNotKept", testCancelledPromptOfAFailedCommandIsNotKept},
       {"testSharedPrefillWaiterCancellationAndDeadline", testSharedPrefillWaiterCancellationAndDeadline},
       {"testSharedPrefillFailedPublicationFallsBack", testSharedPrefillFailedPublicationFallsBack},
