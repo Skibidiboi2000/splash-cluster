@@ -125,18 +125,22 @@ inline void gemm(device const bfloat *input, device const bfloat *weights,
 
 // Non-causal flash attention of 64 query rows of one head, as
 // dense_attention: eight simdgroups of eight rows, keys in blocks of 32
-// staged in threadgroup memory as fp32. S^T = K Q^T leaves each lane's scores
+// staged in threadgroup memory, values as fp32. `Stage` holds the keys and the
+// queries: as halves, exact but for magnitudes no score shows, they leave
+// registers enough for a core of an M1 to run two threadgroups at once. S^T = K Q^T leaves each lane's scores
 // in the fragment layout PV = V^T P^T takes as its B operand, so the online
 // softmax runs in registers; P is rounded to bf16 as the MPP kernel rounds
 // its probabilities, and the row sums keep the unrounded exponents.
 constexpr constant uint kRows = SPLASH_DENSE_ATTENTION_MMA_ROWS;
 constexpr constant uint kThreads = SPLASH_DENSE_ATTENTION_MMA_THREADS;
 static_assert(kThreads / 32 * 8 == kRows, "eight rows per simdgroup");
-template <uint kHeadDim, uint kKeys>
+template <uint kHeadDim, uint kKeys, typename Stage>
 inline void attention(device const bfloat *queries, device const bfloat *keys,
                       device const bfloat *values, device bfloat *output,
                       constant DenseAttentionParams &p, uint2 tg, uint sg, uint lane,
-                      threadgroup float *stage_k, threadgroup float *stage_v) {
+                      threadgroup Stage *stage_k, threadgroup float *stage_v) {
+  using Stage2 = vec<Stage, 2>;
+  using Stage4 = vec<Stage, 4>;
   constexpr uint kQkDim = splash_dense_attention_padded(kHeadDim);
   constexpr uint kKeyStride = kQkDim + 4; // bank-spread rows
   // The two rows of a dimension PV takes are interleaved as one float2.
@@ -155,9 +159,9 @@ inline void attention(device const bfloat *queries, device const bfloat *keys,
   device const bfloat *v = values + ulong(head) * p.value_head_stride;
 
   // Q^T fragments: dimension 8 t + fm of rows (row, row + 1).
-  float2 query[kQkDim / 8];
+  Stage2 query[kQkDim / 8];
 #pragma unroll
-  for (uint t = 0; t < kQkDim / 8; ++t) query[t] = float2(q[8 * t], q[p.query_row_stride + 8 * t]);
+  for (uint t = 0; t < kQkDim / 8; ++t) query[t] = Stage2(Stage(q[8 * t]), Stage(q[p.query_row_stride + 8 * t]));
   // O^T fragments: dimension 8 d + fm of rows (row, row + 1).
   float2 out[kHeadDim / 8];
 #pragma unroll
@@ -173,11 +177,11 @@ inline void attention(device const bfloat *queries, device const bfloat *keys,
       if (u < kKeyRuns) {
         const uint row = 8 * u / kQkDim, column = 8 * u % kQkDim;
         const uint4 w = *reinterpret_cast<device const uint4 *>(k + ulong(base + row) * p.key_row_stride + column);
-        threadgroup float *dst = stage_k + row * kKeyStride + column;
-        *reinterpret_cast<threadgroup float4 *>(dst) =
-            float4(widen(w.xy, 0), widen(w.xy, 1), widen(w.xy, 2), widen(w.xy, 3));
-        *reinterpret_cast<threadgroup float4 *>(dst + 4) =
-            float4(widen(w.zw, 0), widen(w.zw, 1), widen(w.zw, 2), widen(w.zw, 3));
+        threadgroup Stage *dst = stage_k + row * kKeyStride + column;
+        *reinterpret_cast<threadgroup Stage4 *>(dst) =
+            Stage4(widen(w.xy, 0), widen(w.xy, 1), widen(w.xy, 2), widen(w.xy, 3));
+        *reinterpret_cast<threadgroup Stage4 *>(dst + 4) =
+            Stage4(widen(w.zw, 0), widen(w.zw, 1), widen(w.zw, 2), widen(w.zw, 3));
       } else {
         const uint pair = 8 * (u - kKeyRuns) / kHeadDim, column = 8 * (u - kKeyRuns) % kHeadDim;
         device const bfloat *src = v + ulong(base + 2 * pair) * p.value_row_stride + column;
@@ -197,10 +201,10 @@ inline void attention(device const bfloat *queries, device const bfloat *keys,
 #pragma unroll
     for (uint s = 0; s < kKeys / 8; ++s) {
       score[s] = float2(0.0f);
-      threadgroup const float *kr = stage_k + (8 * s + fm) * kKeyStride + fn;
+      threadgroup const Stage *kr = stage_k + (8 * s + fm) * kKeyStride + fn;
 #pragma unroll
       for (uint t = 0; t < kQkDim / 8; ++t)
-        mma(score[s], *reinterpret_cast<threadgroup const float2 *>(kr + 8 * t), query[t]);
+        mma(score[s], float2(*reinterpret_cast<threadgroup const Stage2 *>(kr + 8 * t)), float2(query[t]));
     }
 
     float2 local_max(-INFINITY);
@@ -325,7 +329,7 @@ DENSE_MMA_Q80_TILE(m32n256, 32, 256)
 #undef DENSE_MMA_Q80_TILE
 #undef DENSE_MMA_Q80
 
-template <uint Dimensions, uint Keys = 32>
+template <uint Dimensions, uint Keys = 32, typename Stage = float>
 kernel void dense_attention_mma(device bfloat *queries [[buffer(0)]],
                                  device bfloat *keys [[buffer(1)]],
                                  device bfloat *values [[buffer(2)]],
@@ -334,9 +338,9 @@ kernel void dense_attention_mma(device bfloat *queries [[buffer(0)]],
                                  uint2 tg [[threadgroup_position_in_grid]],
                                  uint sg [[simdgroup_index_in_threadgroup]],
                                  uint lane [[thread_index_in_simdgroup]]) {
-  alignas(16) threadgroup float stage_k[Keys * (splash_dense_attention_padded(Dimensions) + 4)];
+  alignas(16) threadgroup Stage stage_k[Keys * (splash_dense_attention_padded(Dimensions) + 4)];
   alignas(16) threadgroup float stage_v[Keys * Dimensions];
-  vision_mma::attention<Dimensions, Keys>(queries, keys, values, output, params, tg, sg, lane, stage_k, stage_v);
+  vision_mma::attention<Dimensions, Keys, Stage>(queries, keys, values, output, params, tg, sg, lane, stage_k, stage_v);
 }
 
 using DenseAttentionKernel = void(device bfloat *, device bfloat *, device bfloat *, device bfloat *,
@@ -345,5 +349,5 @@ template [[host_name("dense_attention_mma_64")]] kernel DenseAttentionKernel den
 template [[host_name("dense_attention_mma_72")]] kernel DenseAttentionKernel dense_attention_mma<72>;
 // Muse Glimmer's vision heads.
 template [[host_name("dense_attention_mma_96")]] kernel DenseAttentionKernel dense_attention_mma<96>;
-// Pixtral's, whose blocks of 32 keys would take more than a threadgroup's 32 KiB.
-template [[host_name("dense_attention_mma_128")]] kernel DenseAttentionKernel dense_attention_mma<128, 16>;
+// Pixtral's: as floats, blocks of 32 keys would take more than a threadgroup's 32 KiB; as halves 16 are faster too.
+template [[host_name("dense_attention_mma_128")]] kernel DenseAttentionKernel dense_attention_mma<128, 16, half>;
