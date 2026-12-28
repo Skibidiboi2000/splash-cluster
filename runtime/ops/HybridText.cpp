@@ -67,6 +67,7 @@ HybridText::HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t con
   logits_ = bytes(rows * LATENT_EXPERTS * 4);
   routes_ = bytes(rows * LATENT_ROUTES * 4);
   grouped_ = bytes(uint64_t{rows} * LATENT_ROUTES * 4);
+  if (mma_) hostOut_ = bytes(uint64_t{rows} * kHostRoutes * LATENT_WIDTH * 2);
   tileDescs_ = bytes((2 + uint64_t{rows} * LATENT_ROUTES / 4 + LATENT_EXPERTS) * 16);
   groupedLatent_ = backend.view(packed, packedBytes - routeBytes, routeBytes + guard);
   expertOut_ = backend.view(packed, 0, routeBytes);
@@ -523,6 +524,11 @@ void HybridText::routedPrepare(CommandGraph &graph, const LatentWeights &w, uint
   }
 }
 
+uint32_t HybridText::hostRoutes(const LatentWeights &w, uint32_t rows) const {
+  const bool runs = mma_ && rows >= kHostRows && HostExperts::runs(w.expand.format) && HostExperts::runs(w.contract.format);
+  return runs ? rows * kHostRoutes : 0;
+}
+
 // IQ1_M's codes have no grid to stage, and both passes must agree on the hidden rows' type.
 bool HybridText::stagesGrids(const LatentWeights &w) const {
   return mma_ && w.expand.isGguf() && w.expand.format != GGUF_FMT_IQ1M && w.contract.format != GGUF_FMT_IQ1M;
@@ -597,6 +603,17 @@ void HybridText::routedExecute(CommandGraph &graph, const LatentWeights &w, uint
                 {LATENT_WIDTH / 16, count, 1});
       graph.addresses(std::move(chunks));
     }
+  } else if (const uint32_t share = hostRoutes(w, rows)) {
+    graph.add("latent_host_share", {tileDescs_}, share, {1, 1, 1}, {1, 1, 1});
+    graph.host([host = HostExperts{latent_, grouped_, tileDescs_, hostOut_}, expand = w.expand, contract = w.contract] {
+                 host.run(expand, contract);
+               },
+               {}, metal::HostStepGpu::Idle, {}, [&] {
+                 ggufExperts(graph, w, true, latent_, routes_, grouped_, tileDescs_, expertHidden_, rows);
+                 ggufExperts(graph, w, false, expertHidden_, routes_, grouped_, tileDescs_, expertOut_, rows);
+               }, {hostOut_});
+    graph.add("latent_host_rows", {hostOut_, grouped_, tileDescs_, expertOut_}, {LATENT_HOST_TILES, 1, 1},
+              {LATENT_WIDTH / 4, 1, 1});
   } else if (w.expand.isGguf()) {
     ggufExperts(graph, w, true, latent_, routes_, grouped_, tileDescs_, expertHidden_, rows);
     ggufExperts(graph, w, false, expertHidden_, routes_, grouped_, tileDescs_, expertOut_, rows);

@@ -1798,6 +1798,53 @@ kernel void latent_combine(device const bfloat *values [[buffer(0)]], device con
     out[row * LATENT_WIDTH + i * 256 + tid] = bfloat(result[i] * scale * float(norm[i * 256 + tid]));
 }
 
+// Leaves the CPU (ops/HostExperts.hpp) the experts of latent_group's tiles with the most routes, whose weights it then
+// unpacks for many: at most `routes` routes. Their tiles move behind the GPU's, and w holds where their rows start in
+// the CPU's results.
+kernel void latent_host_share(device uint4 *tile_descs [[buffer(0)]], constant uint &routes [[buffer(1)]]) {
+  threadgroup uint4 moved[LATENT_HOST_TILES];
+  threadgroup ushort counts[LATENT_EXPERTS];
+  constexpr uint Levels = 64, Step = 8;
+  uint level[Levels] = {};
+  const uint tiles = tile_descs[0].y;
+  if (tiles > LATENT_HOST_TILES) return;
+  for (uint e = 0; e < LATENT_EXPERTS; ++e) counts[e] = 0;
+  for (uint t = 0; t < tiles; ++t) counts[tile_descs[2 + t].x] += tile_descs[2 + t].z;
+  for (uint e = 0; e < LATENT_EXPERTS; ++e) level[min(uint(counts[e]) / Step, Levels - 1)] += counts[e];
+  // Every expert from level `whole` on fits, and of the next level those that still do.
+  uint left = routes, whole = Levels;
+  while (whole > 1 && level[whole - 1] <= left) left -= level[--whole];
+  uint kept = 0, given = 0;
+  for (uint t = 0; t < tiles;) {
+    const uint4 first = tile_descs[2 + t];
+    const uint count = counts[first.x], at = min(count / Step, Levels - 1);
+    bool gives = at >= whole;
+    if (!gives && at + 1 == whole && count <= left) {
+      gives = true;
+      left -= count;
+    }
+    for (; t < tiles && tile_descs[2 + t].x == first.x; ++t) {
+      if (gives) moved[given++] = tile_descs[2 + t];
+      else tile_descs[2 + kept++] = tile_descs[2 + t];
+    }
+  }
+  for (uint t = 0, start = 0; t < given; start += moved[t++].z) tile_descs[2 + kept + t] = uint4(moved[t].xyz, start);
+  tile_descs[0].y = kept;
+  tile_descs[1].y = kept;
+}
+
+// The CPU's results to their routes' places, a threadgroup a tile.
+kernel void latent_host_rows(device const bfloat4 *made [[buffer(0)]], device const uint *grouped_routes [[buffer(1)]],
+                             device const uint4 *tile_descs [[buffer(2)]], device bfloat4 *out [[buffer(3)]],
+                             uint g [[threadgroup_position_in_grid]], uint tid [[thread_index_in_threadgroup]]) {
+  constexpr uint Width = LATENT_WIDTH / 4u;
+  const uint at = tile_descs[0].y + g;
+  if (at >= tile_descs[0].w) return;
+  const uint4 tile = tile_descs[2 + at];
+  for (uint r = 0; r < tile.z; ++r)
+    out[ulong(grouped_routes[tile.y + r]) * Width + tid] = made[ulong(tile.w + r) * Width + tid];
+}
+
 // Group routes contiguously by expert with tile descriptors (expert, start, count)
 // and indirect dispatch arguments at tile_descs[0] (expand) and tile_descs[1] (contract).
 // params = {route_count, max_rows_per_tile, expand_grid_x, contract_grid_x}.

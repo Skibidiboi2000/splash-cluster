@@ -203,7 +203,7 @@ $(HOST_STEP_LIB): $(HOST_STEP_SOURCE)
 
 ENGINE_BUILD := $(BUILD)/engine
 ENGINE_LIBRARY := $(ENGINE_BUILD)/libsplash.a
-ENGINE_LINKFLAGS := -framework Foundation -framework Metal -framework IOKit \
+ENGINE_LINKFLAGS := -framework Accelerate -framework Foundation -framework Metal -framework IOKit \
 	-framework IOSurface -framework AVFoundation -framework CoreMedia \
 	-framework CoreVideo
 ENGINE_DEPFLAGS := -MMD -MP
@@ -263,6 +263,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/MoE.cpp \
 	runtime/ops/Normalization.cpp \
 	runtime/ops/HybridText.cpp \
+	runtime/ops/HostExperts.cpp \
 	runtime/ops/Pixtral.cpp \
 	runtime/ops/HyperConnection.cpp \
 	runtime/ops/NgramEmbedding.cpp \

@@ -10,6 +10,8 @@
 #define LATENT_HIDDEN 4096u
 #define LATENT_EXPERTS 512u
 #define LATENT_ROUTES 10u
+// The most tiles of a prompt chunk whose experts the CPU shares.
+#define LATENT_HOST_TILES 1152u
 
 // Each thread stages one column of a 32-value MXFP4 block.
 #define LATENT_EXPAND_TILE 32u

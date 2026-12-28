@@ -578,7 +578,9 @@ The stage holds the last layers and serves no request: one sent to it gets a
   Macs work on a command's chunks at once, in an order they work out from the
   chunks' costs (`runtime/model/NemoTurns.hpp`); a request that arrives meanwhile,
   and a stop, wait for the command to end, so a server gives these engines a
-  minute to stop in place of 15 seconds. The Macs lend
+  minute to stop in place of 15 seconds. On M1 and M2 each Mac's CPU runs the
+  routed experts a prompt's chunk uses most, three routes of ten, beside its GPU
+  (`runtime/ops/HostExperts.hpp`): prompts read 8 % faster. The Macs lend
   each other experts where the head holds 4 to 33 of the 40 layers. This target has no SSD cache, no LoRA adapter
   and, across Macs, no external draft.
 - **Memory.** Each Mac plans its own layers, and the smaller room for KV of the

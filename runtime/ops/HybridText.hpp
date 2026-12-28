@@ -5,6 +5,7 @@
 #include "metal/abi/QuantFormat.h"
 #include "ops/DeltaProduct.hpp"
 #include "ops/DenseLinear.hpp"
+#include "ops/HostExperts.hpp"
 #include "ops/Linear.hpp"
 
 #include <functional>
@@ -166,6 +167,10 @@ public:
                    const metal::MetalBuffer &tileDescs, const metal::MetalBuffer &out, uint32_t rows) const;
   // Whether the experts' steps of fewer rows run the kernels that stage their grids (latent_gguf_staged.metal).
   [[nodiscard]] bool stagesGrids(const LatentWeights &weights) const;
+  // The routes of a prompt chunk that the CPU runs (HostExperts), zero for none.
+  [[nodiscard]] uint32_t hostRoutes(const LatentWeights &w, uint32_t rows) const;
+  // Of ten routes a row the CPU takes three: on an M1 Pro both then end together.
+  static constexpr uint32_t kHostRows = 512, kHostRoutes = 3;
   // The rows from which GGUF experts run the matrix tile, and a tile's most routes there.
   static constexpr uint32_t kGgufBatchRows = 128, kGgufBatchTileRows = 32, kGgufTileRows = 4;
   [[nodiscard]] const metal::MetalBuffer &routesBuffer() const noexcept { return routes_; }
@@ -225,7 +230,7 @@ private:
   Linear planeLinear_;
   LinearScratch planeScratch_;
   uint32_t capacity_, context_;
-  metal::MetalBuffer zeros_, expanded_, latent_, logits_, routes_, grouped_, tileDescs_, groupedLatent_, scales_,
+  metal::MetalBuffer zeros_, expanded_, latent_, logits_, routes_, grouped_, tileDescs_, hostOut_, groupedLatent_, scales_,
       expertHidden_, expertOut_, routedOut_, unpacked_;
   metal::MetalBuffer queries_, keys_, values_, indexQ_, indexK_, indexHeads_, scores_, positions_;
   metal::MetalBuffer selectScratch_, mqaPartials_, mqaMeta_;

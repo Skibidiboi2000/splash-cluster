@@ -381,6 +381,167 @@ void sparseAttentionMmaBatch(MetalBackend &backend) {
 // alone and in a tile of a few rows, and every pass keeps to the CPU
 // reference's sums. With power-of-two block scales all products and sums are
 // exact, so there the matrix tile, which adds in another order, must match too.
+// The CPU's experts (ops/HostExperts.hpp) against fp64 products of the reference's weights, each pair of formats that
+// differ and each count of routes past its blocks'.
+void hostExperts(MetalBackend &backend) {
+  namespace ref = gguf_reference;
+  constexpr uint32_t counts[] = {1, 40, 64, 65};
+  constexpr uint32_t experts = std::size(counts), routes = 170, rows = routes / LATENT_ROUTES;
+  std::mt19937 rng(77);
+  constexpr uint32_t formats[] = {GGUF_FMT_IQ3XXS, GGUF_FMT_IQ2XXS, GGUF_FMT_IQ2XS, GGUF_FMT_IQ2S, GGUF_FMT_IQ3S};
+  for (size_t at = 0; at < std::size(formats); ++at) {
+    std::vector<float> values[2];
+    splash::ops::ExpertMatrix matrices[2];
+    for (const bool expand : {true, false}) {
+      const uint32_t inputs = expand ? LATENT_WIDTH : LATENT_HIDDEN, outputs = expand ? LATENT_HIDDEN : LATENT_WIDTH;
+      const auto format = ref::Fmt(formats[(at + !expand) % std::size(formats)]);
+      const auto packed = ref::repack(format, ref::makeNative(format, experts * outputs, inputs, rng), experts * outputs,
+                                      inputs, &values[!expand]);
+      const auto plane = [&](const std::vector<uint8_t> &bytes) {
+        auto buffer = sharedBuffer(backend, std::max<size_t>(bytes.size(), 16));
+        std::memcpy(buffer.contents(), bytes.data(), bytes.size());
+        return buffer;
+      };
+      matrices[!expand] = {plane(packed.w0), plane(packed.meta), plane(packed.w1), uint32_t(format)};
+    }
+    splash::ops::HostExperts host{sharedBuffer(backend, rows * LATENT_WIDTH * 2), sharedBuffer(backend, routes * 4),
+                                  sharedBuffer(backend, 16 * 16), sharedBuffer(backend, routes * LATENT_WIDTH * 2)};
+    std::normal_distribution<float> normal;
+    for (uint32_t i = 0; i < rows * LATENT_WIDTH; ++i) bits(host.latent)[i] = roundBfloat16(normal(rng));
+    auto *grouped = static_cast<uint32_t *>(host.grouped.contents());
+    std::iota(grouped, grouped + routes, 0u);
+    std::shuffle(grouped, grouped + routes, rng);
+    auto *tiles = static_cast<uint32_t *>(host.tiles.contents());
+    uint32_t tile = 0, first = 0;
+    for (uint32_t e = 0; e < experts; ++e)
+      for (uint32_t left = counts[e]; left;) {
+        const uint32_t some = std::min(left, 32u);
+        const uint32_t desc[4] = {e, first, some, first};
+        std::memcpy(tiles + 8 + 4 * tile++, desc, 16);
+        first += some, left -= some;
+      }
+    tiles[1] = 0;
+    tiles[3] = tile;
+    host.run(matrices[0], matrices[1]);
+    double worst = 0;
+    for (uint32_t i = 0, e = 0, end = counts[0]; i < routes; ++i) {
+      if (i == end) end += counts[++e];
+      if (i % 7) continue;
+      std::vector<double> hidden(LATENT_HIDDEN);
+      for (uint32_t o = 0; o < LATENT_HIDDEN; ++o) {
+        double sum = 0;
+        for (uint32_t c = 0; c < LATENT_WIDTH; ++c)
+          sum += double(values[0][(uint64_t{e} * LATENT_HIDDEN + o) * LATENT_WIDTH + c]) *
+                 widenBfloat16(bits(host.latent)[grouped[i] / LATENT_ROUTES * LATENT_WIDTH + c]);
+        const double value = 16.0 * std::tanh(std::max(0.0, sum) / 16.0);
+        hidden[o] = value * value;
+      }
+      double error = 0, norm = 0;
+      for (uint32_t o = 0; o < LATENT_WIDTH; ++o) {
+        double sum = 0;
+        for (uint32_t c = 0; c < LATENT_HIDDEN; ++c)
+          sum += double(values[1][(uint64_t{e} * LATENT_WIDTH + o) * LATENT_HIDDEN + c]) * hidden[c];
+        const double made = widenBfloat16(bits(host.out)[uint64_t{i} * LATENT_WIDTH + o]);
+        error += (made - sum) * (made - sum);
+        norm += sum * sum;
+      }
+      worst = std::max(worst, std::sqrt(error / norm));
+    }
+    std::cout << "host experts " << kQuantFormats[matrices[0].format].name << " then "
+              << kQuantFormats[matrices[1].format].name << ": relative error " << worst << "\n";
+    require(worst < 0.01, "the CPU's experts differ from the reference");
+  }
+}
+
+// A prompt chunk's experts shared with the CPU as HybridText shares them, against the GPU's alone: every route's result is
+// there, the CPU took the busiest experts up to its count, and other orders of the routes leave its bits alone.
+void sharedExperts(MetalBackend &backend) {
+  namespace ref = gguf_reference;
+  const auto &device = splash::ops::KernelCalibration::of(backend.capabilities());
+  if (!device.simdgroupMma && device.matmulLanes != splash::ops::MatmulLanes::Quads) return;
+  const std::string way = device.simdgroupMma ? "_mma_" : "_batch_";
+  constexpr uint32_t rows = 512, routes = rows * LATENT_ROUTES, share = rows * splash::ops::HybridText::kHostRoutes;
+  struct GroupParams {
+    uint32_t count, maxRows, expandGridX, contractGridX;
+  };
+  std::mt19937 rng(91);
+  constexpr uint32_t experts = 24;
+  splash::ops::ExpertMatrix m[2];
+  for (const bool expand : {true, false}) {
+    const uint32_t inputs = expand ? LATENT_WIDTH : LATENT_HIDDEN, outputs = expand ? LATENT_HIDDEN : LATENT_WIDTH;
+    const auto format = ref::Fmt(expand ? GGUF_FMT_IQ3S : GGUF_FMT_IQ2S);
+    std::vector<float> values;
+    const auto packed = ref::repack(format, ref::makeNative(format, experts * outputs, inputs, rng), experts * outputs, inputs,
+                                    &values);
+    const auto plane = [&](const std::vector<uint8_t> &bytes) {
+      auto buffer = sharedBuffer(backend, std::max<size_t>(bytes.size(), 16));
+      std::memcpy(buffer.contents(), bytes.data(), bytes.size());
+      return buffer;
+    };
+    m[!expand] = {plane(packed.w0), plane(packed.meta), plane(packed.w1), uint32_t(format)};
+  }
+  const auto ids = sharedBuffer(backend, routes * 4), x = sharedBuffer(backend, rows * LATENT_WIDTH * 2);
+  std::vector<uint32_t> counts(experts);
+  // A few experts take most routes, as in a prompt.
+  for (uint32_t i = 0; i < routes; ++i) ++counts[static_cast<uint32_t *>(ids.contents())[i] = std::min(rng() % 24, rng() % 24)];
+  std::normal_distribution<float> normal;
+  for (uint32_t i = 0; i < rows * LATENT_WIDTH; ++i) bits(x)[i] = roundBfloat16(normal(rng));
+  const uint64_t descBytes = (2 + routes / 4 + LATENT_EXPERTS) * 16;
+  const auto run = [&](bool shares) {
+    const auto grouped = sharedBuffer(backend, routes * 4), tiles = sharedBuffer(backend, descBytes);
+    const auto hidden = sharedBuffer(backend, uint64_t{routes} * LATENT_HIDDEN * 2);
+    const auto out = zeros(backend, uint64_t{routes} * LATENT_WIDTH * 2), made = zeros(backend, uint64_t{share} * LATENT_WIDTH * 2);
+    CommandGraph graph;
+    graph.add("latent_group", {ids, grouped, tiles}, GroupParams{routes, 32u, LATENT_HIDDEN / 64u, LATENT_WIDTH / 64u},
+              {1, 1, 1}, {LATENT_EXPERTS, 1, 1});
+    const auto gpu = [&] {
+      for (const bool expand : {true, false}) {
+        const auto &e = m[!expand];
+        graph.add(std::string("latent_gguf_") + (expand ? "expand" : "contract") + way + kQuantFormats[e.format].name,
+                  {expand ? x : hidden, e.codes, kQuantFormats[e.format].plane1_bytes ? e.plane1 : e.scales, e.scales, grouped,
+                   tiles, expand ? hidden : out},
+                  {(expand ? LATENT_HIDDEN : LATENT_WIDTH) / 64u, routes / 32 + LATENT_EXPERTS, 1},
+                  splash::metal::IndirectGrid{tiles, expand ? 0u : 16u}, {64, 1, 1});
+      }
+    };
+    if (shares) {
+      graph.add("latent_host_share", {tiles}, share, {1, 1, 1}, {1, 1, 1});
+      graph.host([host = splash::ops::HostExperts{x, grouped, tiles, made}, &m] { host.run(m[0], m[1]); }, {},
+                 splash::metal::HostStepGpu::Idle, {}, gpu, {made});
+      graph.add("latent_host_rows", {made, grouped, tiles, out}, {LATENT_HOST_TILES, 1, 1}, {LATENT_WIDTH / 4, 1, 1});
+    } else gpu();
+    static_cast<void>(backend.submitCommandAsync(graph.command()).wait());
+    const auto *header = static_cast<const uint32_t *>(tiles.contents());
+    std::vector<bool> taken(experts);
+    uint32_t given = 0, least = routes, most = 0;
+    for (uint32_t t = header[1]; t < header[3]; ++t) {
+      taken[header[8 + 4 * t]] = true;
+      given += header[8 + 4 * t + 2];
+    }
+    for (uint32_t e = 0; e < experts; ++e) {
+      if (taken[e]) least = std::min(least, counts[e]);
+      else if (counts[e] <= share - given) most = std::max(most, counts[e]);
+    }
+    // latent_host_share ranks them in steps of eight routes.
+    require(shares ? given > share / 2 && given <= share && most < least + 8 : !given, "the CPU's share of the experts is another");
+    return std::vector<uint16_t>(bits(out), bits(out) + uint64_t{routes} * LATENT_WIDTH);
+  };
+  const auto alone = run(false), shared = run(true);
+  double worst = 0;
+  for (uint32_t r = 0; r < routes; ++r) {
+    double error = 0, norm = 0;
+    for (uint32_t c = 0; c < LATENT_WIDTH; ++c) {
+      const double a = widenBfloat16(alone[uint64_t{r} * LATENT_WIDTH + c]), b = widenBfloat16(shared[uint64_t{r} * LATENT_WIDTH + c]);
+      error += (a - b) * (a - b);
+      norm += a * a;
+    }
+    worst = std::max(worst, std::sqrt(error / norm));
+  }
+  std::cout << "experts shared with the CPU: at most " << worst << " from the GPU's\n";
+  require(worst < 0.01, "a route's experts differ where the CPU shares them");
+  for (int again = 0; again < 4; ++again) require(run(true) == shared, "the CPU's experts do not repeat their bits");
+}
+
 void ggufExperts(MetalBackend &backend) {
   namespace ref = gguf_reference;
   constexpr uint32_t counts[] = {1, 2, 3, 4, 5, 15, 16, 17, 31, 32, 33, 64, 65, 12};
@@ -3154,6 +3315,8 @@ int main(int argc, char **argv) {
     sparseAttentionMma(backend);
     sparseAttentionMmaBatch(backend);
     groupedExperts(backend);
+    hostExperts(backend);
+    sharedExperts(backend);
     ggufExperts(backend);
     planeProjections(backend);
     floatProjectionRows(backend);
