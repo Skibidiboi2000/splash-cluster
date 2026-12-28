@@ -222,12 +222,12 @@ private:
   // Why a message failed: this Mac's K/V no longer follows the head's, which hears of it with the next answer.
   std::string failed_;
   // The command under way: the chunks of its rows that came and that were answered, the rows still to come, and the
-  // messages of the chunks not answered yet, no more than there are buffers.
+  // The messages of the chunks not answered yet, one for each chunk of a command.
   std::shared_ptr<Chunks> chunks_;
   uint32_t came_ = 0, left_ = 0;
   std::atomic<uint32_t> answered_{0};
   std::mutex asking_;
-  std::array<split::Header, 4> asked_{};
+  std::array<split::Header, 6> asked_{};
   std::optional<metal::CommandTicket> ticket_;
 };
 

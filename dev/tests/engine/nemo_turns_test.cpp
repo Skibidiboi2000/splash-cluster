@@ -141,17 +141,20 @@ int main() {
   };
   for (const uint64_t position : {0ULL, 4'096ULL, 131'072ULL, 500'000ULL, 1'040'000ULL}) {
     const std::string at = " at " + std::to_string(position);
+    // A split's chunked command runs six pieces a block, two in flight at once,
+    // with the last chunk's rows read out before the next chunk's first lent rows.
     for (const uint32_t last : {1U, 65U, 126U, 700U, 2048U})
-      for (uint32_t count = last < 65 ? 2 : 1; count <= 4; ++count)
+      for (uint32_t count = last < 65 ? 2 : 1; count <= 6; ++count)
         for (uint32_t cut = 1; cut < NemoPart::blocks; ++cut)
           if (NemoPart::lendsAt(cut))
-          check(cut, chunks(count, last, position), cut == 20 && last == 2048 ? count == 4 ? 0.82 : count == 1 ? 0.55 : 0.7 : 0.0,
-                std::to_string(count) + " chunks, last " + std::to_string(last) + ", cut " + std::to_string(cut) + at);
+            check(cut, chunks(count, last, position),
+                  cut == 20 && last == 2048 ? count == 6 ? 0.82 : count == 4 ? 0.82 : count == 1 ? 0.55 : 0.7 : 0.0,
+                  std::to_string(count) + " chunks, last " + std::to_string(last) + ", cut " + std::to_string(cut) + at);
   }
   // Lanes that share a chunk have keys of their own; a chunk may be short in the middle of none but the last place.
   check(20, {{2048, 2048ULL * 900'000}, {2048, 1000}, {300, 300ULL * 1'000'000}}, 0.5, "far, near, far");
   const auto begin = std::chrono::steady_clock::now();
-  static_cast<void>(Turns::of(blocks(), 20, chunks(4, 2048, 0)));
+  static_cast<void>(Turns::of(blocks(), 20, chunks(6, 2048, 0)));
   const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
   std::printf("an order takes %.2f ms\n", took);
   expect(took < 50, "an order is made in no time");

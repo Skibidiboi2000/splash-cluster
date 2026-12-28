@@ -20,7 +20,7 @@ constexpr uint32_t kRows = 4096;
 constexpr uint32_t kStreamedRows = 4096;
 // The chunks of a lone prompt's command on a split, whose Macs run two at a time but for the first's and the last's
 // halves: more take longer to give way to a new request.
-constexpr uint32_t kSplitChunks = 4;
+constexpr uint32_t kSplitChunks = 6;
 constexpr uint32_t kEnd = 2, kTools = 5, kCall = 9, kArgs = 32, kThink = 34, kEndThink = 35;
 constexpr uint32_t kText = NemoChonk::firstTextToken;
 

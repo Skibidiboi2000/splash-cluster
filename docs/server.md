@@ -574,7 +574,7 @@ The stage holds the last layers and serves no request: one sent to it gets a
   request writes 31 to 84 tokens a second in place of 23 to 61 under
   `--split-share off`, and both give the same tokens. The head also holds the predictor,
   and the stage the vision encoder. A prompt of the only request there is runs in
-  commands of up to 8,192 tokens, as many chunks as end within 25 seconds. Both
+  commands of up to 12,288 tokens, as many chunks as end within 25 seconds. Both
   Macs work on a command's chunks at once, in an order they work out from the
   chunks' costs (`runtime/model/NemoTurns.hpp`); a request that arrives meanwhile,
   and a stop, wait for the command to end, so a server gives these engines a

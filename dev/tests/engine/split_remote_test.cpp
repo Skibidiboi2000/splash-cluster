@@ -225,10 +225,10 @@ void opens() {
   expect(!SocketRemote{}.open("127.0.0.1", port, {"d2", {1, 2}}).empty(), "a stage that names no pages is refused");
   ::close(listener);
   server.join();
-  expect(asked == std::vector<std::string>{"{\"proto\":11,\"model\":\"d1\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}",
-                                           "{\"proto\":11,\"model\":\"d1\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}",
-                                           "{\"proto\":11,\"model\":\"d2\",\"yarn\":524288,\"units\":18,\"share\":0,\"layers\":[1,2]}",
-                                           "{\"proto\":11,\"model\":\"d2\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}"},
+  expect(asked == std::vector<std::string>{"{\"proto\":12,\"model\":\"d1\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}",
+                                           "{\"proto\":12,\"model\":\"d1\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}",
+                                           "{\"proto\":12,\"model\":\"d2\",\"yarn\":524288,\"units\":18,\"share\":0,\"layers\":[1,2]}",
+                                           "{\"proto\":12,\"model\":\"d2\",\"yarn\":0,\"units\":1,\"share\":0,\"layers\":[1,2]}"},
          "a hello names the wire's version, the model, its RoPE and the stage's layers");
 }
 
@@ -721,7 +721,7 @@ int main() {
   stagePages();
   nemoLink();
   // server/stage.py's PROTO, which its own test holds to this.
-  expect(split::kWireProto == 11, "the C++ split wire is protocol 11");
+  expect(split::kWireProto == 12, "the C++ split wire is protocol 12");
   if (failures == 0) std::printf("split-remote: PASS\n");
   return failures == 0 ? 0 : 1;
 }

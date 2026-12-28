@@ -19,7 +19,7 @@ import time
 # a stamp, the bytes that follow it, and four words. A hello's follow as JSON.
 HEADER = struct.Struct("<IHHI4i2iIQ4I")
 MAGIC = 0x5049504B
-PROTO = 11
+PROTO = 12
 HELLO = 1
 FAILED = 1
 MOST_BYTES = 65536

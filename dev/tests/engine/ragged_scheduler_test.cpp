@@ -1658,17 +1658,33 @@ void testASplitHeadsLastCommandHoldsWhatItsDraftReads() {
 // server gives it (server/supervision.py LONG_STOP).
 // With another there, whatever it does, a chunk each.
 void testTheOnlyRequestsCommandsHoldLoneRows() {
-  constexpr uint32_t kLone = 4 * kChunk;
+  constexpr uint32_t kLone = 6 * kChunk;
   model::CommandLimits split = limits(kLone, 20, 4);
   split.prefillLanes = 4;
   split.loneRows = kLone;
+  // The first command's measured rate sets the 25 s bound; use a flat profile
+  // so the bound's rows equal 25 s at the rate of each case below.
+  const test::TimingProfile measured = [] {
+    test::TimingProfile profile = test::kDense27B;
+    profile.turnaroundMilliseconds = 0.0;
+    profile.chunkMilliseconds = 0.0;
+    profile.rowMilliseconds = 1.0;
+    profile.megapairMilliseconds = 0.0;
+    // Every command reaches the same keys per row that the first one did, so
+    // the bound divides by 25 s at that row rate alone.
+    profile.reach.windowTokens = 131072;
+    return profile;
+  }();
   struct Case final {
     double millisecondsARow;
     uint32_t chunks;
   };
-  for (const auto [milliseconds, chunks] : {Case{0.5, 4}, Case{3.0, 4}, Case{3.5, 3}, Case{5.0, 2}, Case{7.0, 1}, Case{13.0, 1}}) {
-    for (const uint32_t prompt : {100u, 2049u, 8192u, 8193u, 30'229u}) {
-      Sim sim(test::kDense27B, split, kDecodeShare);
+  // 25 s at 3.5 ms a row adds 7,142 rows past the first command, so three of the six chunks fit; at 3.0 ms a row
+  // four fit, at 2.0 all six, and at 7.0 one. The 25 s bound still cuts at a slow measured rate.
+  for (const auto [milliseconds, chunks] :
+       {Case{0.5, 6}, Case{2.0, 6}, Case{3.0, 4}, Case{3.5, 3}, Case{5.0, 2}, Case{7.0, 1}, Case{13.0, 1}}) {
+    for (const uint32_t prompt : {100u, 2049u, 8192u, 8193u, 12'288u, 30'229u}) {
+      Sim sim(measured, split, kDecodeShare);
       sim.lane(1, 0, prompt);
       uint32_t most = kChunk;
       for (uint32_t left = prompt; left; most = chunks * kChunk) {
@@ -1678,12 +1694,15 @@ void testTheOnlyRequestsCommandsHoldLoneRows() {
                 "the only request's command of " + std::to_string(left) + " left holds " + std::to_string(rows) + " at " +
                     std::to_string(milliseconds) + " ms a row");
         left -= rows;
-        completePrefill(sim, plan, {.wallMilliseconds = rows * milliseconds});
+        model::CommandSample sample{.work = sim.work.prefillWork(sim.lanes(plan.items))};
+        sample.wallMilliseconds = rows * milliseconds;
+        sample.representative = true;
+        completePrefill(sim, plan, sample);
       }
     }
   }
   for (const bool decodes : {false, true}) {
-    Sim sim(test::kDense27B, split, kDecodeShare);
+    Sim sim(measured, split, kDecodeShare);
     sim.lane(1, 0, 30'000);
     if (decodes) sim.decoder(2);
     else sim.lane(2, 0, 30'000);
