@@ -1763,6 +1763,312 @@ void attentionSplitBoundaryParity(MetalBackend &backend) {
   }
 }
 
+// The draft pass searches only the last `draftWindow` positions, through a page table shifted by whole pages.
+void draftWindow(MetalBackend &backend) {
+  constexpr uint32_t kPage = SPLASH_TARGET_KV_BLOCK_TOKENS;
+  constexpr uint32_t kCtx = 16384u;
+  constexpr uint32_t kCapacity = 16u;
+  constexpr uint32_t kQuery = SPARSE_QUERY_HEADS * SPARSE_MQA_WIDTH;
+  constexpr uint32_t kIndex = SPARSE_INDEX_HEADS * SPARSE_INDEX_WIDTH;
+  std::mt19937 rng(4242);
+  auto fillBf = [&](const MetalBuffer &b, float scale) {
+    auto *p = bits(b);
+    for (size_t i = 0; i < b.sizeBytes() / 2; ++i)
+      p[i] = roundBfloat16(scale * float(int(rng() % 33u) - 16) / 16.0F);
+  };
+  auto mkMat = [&](uint32_t out, uint32_t in, float sc) -> splash::ops::TextMatrix {
+    auto b = sharedBuffer(backend, uint64_t{out} * in * 2);
+    fillBf(b, sc);
+    return {b, out, in};
+  };
+  splash::ops::SparseWeights w{
+      mkMat(kQuery, WIDE_WIDTH, 0.08F),
+      mkMat(SPARSE_MQA_WIDTH, WIDE_WIDTH, 0.08F),
+      mkMat(SPARSE_MQA_WIDTH, WIDE_WIDTH, 0.08F),
+      mkMat(WIDE_WIDTH, kQuery, 0.08F),
+      mkMat(kIndex, WIDE_WIDTH, 0.08F),
+      mkMat(SPARSE_INDEX_WIDTH, WIDE_WIDTH, 0.08F),
+      mkMat(SPARSE_INDEX_HEADS, WIDE_WIDTH, 0.08F),
+      sharedBuffer(backend, WIDE_WIDTH * 2),
+      sharedBuffer(backend, WIDE_WIDTH * 2),
+      sharedBuffer(backend, SPARSE_INDEX_WIDTH * 2),
+      sharedBuffer(backend, SPARSE_INDEX_WIDTH * 2),
+  };
+  fillBf(w.normQ, 1.0F);
+  fillBf(w.biasQ, 0.1F);
+  fillBf(w.normK, 1.0F);
+  fillBf(w.biasK, 0.1F);
+  {
+    constexpr uint32_t kvikOut = SPARSE_MQA_WIDTH * 2u + SPARSE_INDEX_WIDTH;
+    auto kvik = sharedBuffer(backend, uint64_t{kvikOut} * WIDE_WIDTH * 2);
+    auto *dst = static_cast<uint8_t *>(kvik.contents());
+    const size_t kB = uint64_t{SPARSE_MQA_WIDTH} * WIDE_WIDTH * 2;
+    const size_t vB = uint64_t{SPARSE_MQA_WIDTH} * WIDE_WIDTH * 2;
+    const size_t iB = uint64_t{SPARSE_INDEX_WIDTH} * WIDE_WIDTH * 2;
+    std::memcpy(dst, w.k.values.contents(), kB);
+    std::memcpy(dst + kB, w.v.values.contents(), vB);
+    std::memcpy(dst + kB + vB, w.indexK.values.contents(), iB);
+    w.kvIndexK = {kvik, kvikOut, WIDE_WIDTH};
+
+    constexpr uint32_t qhOut = kQuery + SPARSE_INDEX_HEADS;
+    auto qh = sharedBuffer(backend, uint64_t{qhOut} * WIDE_WIDTH * 2);
+    auto *qdst = static_cast<uint8_t *>(qh.contents());
+    const size_t qB = uint64_t{kQuery} * WIDE_WIDTH * 2;
+    const size_t hB = uint64_t{SPARSE_INDEX_HEADS} * WIDE_WIDTH * 2;
+    std::memcpy(qdst, w.q.values.contents(), qB);
+    std::memcpy(qdst + qB, w.heads.values.contents(), hB);
+    w.qHeads = {qh, qhOut, WIDE_WIDTH};
+  }
+
+  splash::ops::HybridText win2048(backend, kCapacity, kCtx, 2048u);
+  splash::ops::HybridText win4096(backend, kCapacity, kCtx, 4096u);
+  splash::ops::HybridText refFull(backend, kCapacity, kCtx, kCtx);
+  refFull.initializeConstants();
+  splash::ops::HybridText compact(backend, kCapacity, kCtx, kCtx);
+  compact.initializeConstants();
+
+  const uint32_t numPages = kCtx / kPage;
+  auto pages = sharedBuffer(backend, numPages * 4);
+  auto *pageTable = static_cast<uint32_t *>(pages.contents());
+  std::iota(pageTable, pageTable + numPages, 0u);
+  std::shuffle(pageTable, pageTable + numPages, rng);
+  auto identityPages = sharedBuffer(backend, numPages * 4);
+  auto *identity = static_cast<uint32_t *>(identityPages.contents());
+  std::iota(identity, identity + numPages, 0u);
+
+  auto makeHistory = [&](bool fp8) {
+    return splash::ops::SparseHistory{
+        sharedBuffer(backend, uint64_t{kCtx} * SPARSE_MQA_WIDTH * (fp8 ? 1u : 2u)),
+        fp8 ? sharedBuffer(backend, kCtx * 2u) : MetalBuffer{},
+        sharedBuffer(backend, uint64_t{kCtx} * SPARSE_MQA_WIDTH * (fp8 ? 1u : 2u)),
+        fp8 ? sharedBuffer(backend, kCtx * 2u) : MetalBuffer{},
+        sharedBuffer(backend, uint64_t{kCtx} * SPARSE_INDEX_WIDTH),
+        sharedBuffer(backend, kCtx),
+    };
+  };
+  // Populate every physical slot so any page-table view reads valid index scales and keys.
+  auto populate = [&](const splash::ops::SparseHistory &cache, bool fp8) {
+    auto rawK = sharedBuffer(backend, uint64_t{kCtx} * SPARSE_MQA_WIDTH * 2u);
+    auto rawV = sharedBuffer(backend, uint64_t{kCtx} * SPARSE_MQA_WIDTH * 2u);
+    auto rawIK = sharedBuffer(backend, uint64_t{kCtx} * SPARSE_INDEX_WIDTH * 2u);
+    fillBf(rawK, 1.5F);
+    fillBf(rawV, 1.5F);
+    fillBf(rawIK, 1.5F);
+    CommandGraph g;
+    if (fp8) {
+      g.add("sparse_quantize_fp8", {rawK, cache.keys, cache.keyScales, identityPages},
+            SparseRows{0, kCtx, SPARSE_MQA_WIDTH, 1, 0}, {kCtx * SPARSE_MQA_WIDTH / 128u, 1, 1}, {128, 1, 1});
+      g.add("sparse_quantize_fp8", {rawV, cache.values, cache.valueScales, identityPages},
+            SparseRows{0, kCtx, SPARSE_MQA_WIDTH, 1, 0}, {kCtx * SPARSE_MQA_WIDTH / 128u, 1, 1}, {128, 1, 1});
+    } else {
+      std::memcpy(cache.keys.contents(), rawK.contents(), rawK.sizeBytes());
+      std::memcpy(cache.values.contents(), rawV.contents(), rawV.sizeBytes());
+    }
+    g.add("sparse_quantize_fp8", {rawIK, cache.index, cache.indexScales, identityPages},
+          SparseRows{0, kCtx, SPARSE_INDEX_WIDTH, 1, 0}, {kCtx * SPARSE_INDEX_WIDTH / 128u, 1, 1}, {128, 1, 1});
+    static_cast<void>(backend.submitCommandAsync(g.dispatches()).wait());
+  };
+  auto predCache = makeHistory(false);
+  populate(predCache, false);
+  auto fp8PredCache = makeHistory(true);
+  populate(fp8PredCache, true);
+  auto targetCache = makeHistory(true);
+  populate(targetCache, true);
+
+  auto run = [&](splash::ops::HybridText &ht, const splash::ops::SparseHistory &cache,
+                const std::vector<splash::ops::AttentionLane> &lanes, splash::ops::SparsePass pass,
+                const MetalBuffer &in) {
+    const uint32_t rows = lanes.back().rowOffset + lanes.back().rows;
+    std::memcpy(ht.input.contents(), in.contents(), uint64_t{rows} * WIDE_WIDTH * 2u);
+    CommandGraph g;
+    ht.attention(g, w, cache, lanes, pass);
+    static_cast<void>(backend.submitCommandAsync(g.dispatches()).wait());
+  };
+  auto readUpdate = [&](const splash::ops::HybridText &ht, uint32_t rows) {
+    const auto *p = static_cast<const uint16_t *>(ht.update.contents());
+    return std::vector<uint16_t>(p, p + uint64_t{rows} * WIDE_WIDTH);
+  };
+  auto shiftLane = [](const splash::ops::AttentionLane &lane, uint32_t window, uint32_t tableBytes,
+                      MetalBackend &backend) {
+    if (lane.position <= window) return lane;
+    const uint32_t before = (lane.position - window) / kPage;
+    auto pages = backend.view(lane.pages, uint64_t{before} * 4, tableBytes - uint64_t{before} * 4);
+    return splash::ops::AttentionLane{lane.rowOffset, lane.rows, lane.position - before * kPage, pages};
+  };
+  // Copy logical positions [start, start + count) of `src` to compact slots 0..count-1 of `dst`.
+  auto copyWindowSlots = [&](const splash::ops::SparseHistory &src, const splash::ops::SparseHistory &dst,
+                             bool fp8, uint32_t start, uint32_t count) {
+    const uint32_t kvBytes = SPARSE_MQA_WIDTH * (fp8 ? 1u : 2u);
+    for (uint32_t i = 0; i < count; ++i) {
+      const uint32_t from = pageTable[(start + i) / kPage] * kPage + (start + i) % kPage;
+      const uint32_t to = i;
+      std::memcpy(static_cast<uint8_t *>(dst.keys.contents()) + uint64_t{to} * kvBytes,
+                  static_cast<const uint8_t *>(src.keys.contents()) + uint64_t{from} * kvBytes, kvBytes);
+      std::memcpy(static_cast<uint8_t *>(dst.values.contents()) + uint64_t{to} * kvBytes,
+                  static_cast<const uint8_t *>(src.values.contents()) + uint64_t{from} * kvBytes, kvBytes);
+      if (fp8) {
+        std::memcpy(static_cast<uint8_t *>(dst.keyScales.contents()) + to * 2u,
+                    static_cast<const uint8_t *>(src.keyScales.contents()) + from * 2u, 2);
+        std::memcpy(static_cast<uint8_t *>(dst.valueScales.contents()) + to * 2u,
+                    static_cast<const uint8_t *>(src.valueScales.contents()) + from * 2u, 2);
+      }
+      std::memcpy(static_cast<uint8_t *>(dst.index.contents()) + uint64_t{to} * SPARSE_INDEX_WIDTH,
+                  static_cast<const uint8_t *>(src.index.contents()) + uint64_t{from} * SPARSE_INDEX_WIDTH,
+                  SPARSE_INDEX_WIDTH);
+      std::memcpy(static_cast<uint8_t *>(dst.indexScales.contents()) + to,
+                  static_cast<const uint8_t *>(src.indexScales.contents()) + from, 1);
+    }
+  };
+
+  auto in = sharedBuffer(backend, kCapacity * WIDE_WIDTH * 2u);
+  fillBf(in, 1.0F);
+
+  for (const uint32_t window : {2048u, 4096u}) {
+    auto &draft = window == 2048u ? win2048 : win4096;
+    const auto checkAgainstShiftedRef = [&](const std::vector<splash::ops::AttentionLane> &lanes,
+                                            splash::ops::SparsePass pass, const splash::ops::SparseHistory &cache,
+                                            const char *what) {
+      const uint32_t rows = lanes.back().rowOffset + lanes.back().rows;
+      run(draft, cache, lanes, pass, in);
+      const auto got = readUpdate(draft, rows);
+      std::vector<splash::ops::AttentionLane> refLanes;
+      for (const auto &lane : lanes)
+        refLanes.push_back(shiftLane(lane, window, pages.sizeBytes(), backend));
+      run(refFull, cache, refLanes, pass, in);
+      require(got == readUpdate(refFull, rows), what);
+    };
+
+    // 1. One lane, 1 row and several rows, past the window, compared with a shifted page-table reference and
+    //    with a fresh identity-table cache holding only the window's keys.
+    for (const uint32_t pos : {2u * window + 97u, 3u * window + 13u}) {
+      for (const uint32_t rows : {1u, 5u}) {
+        const std::vector<splash::ops::AttentionLane> lane{{0u, rows, pos, pages}};
+        checkAgainstShiftedRef(lane, splash::ops::SparsePass::Prediction, predCache,
+                               "draft window differs from shifted-table reference");
+        checkAgainstShiftedRef(lane, splash::ops::SparsePass::Prediction, fp8PredCache,
+                               "draft window (FP8 cache) differs from shifted-table reference");
+
+        const uint32_t before = (pos - window) / kPage;
+        const uint32_t start = before * kPage;
+        const uint32_t compactRows = pos - start + rows + 2u;
+        auto refCompactCache = makeHistory(false);
+        copyWindowSlots(predCache, refCompactCache, false, start, compactRows);
+        const splash::ops::AttentionLane refLane{0u, rows, pos - start, compact.pages};
+        run(compact, refCompactCache, {refLane}, splash::ops::SparsePass::Prediction, in);
+        run(draft, predCache, lane, splash::ops::SparsePass::Prediction, in);
+        require(readUpdate(draft, rows) == readUpdate(compact, rows),
+                "draft window differs from compacted identity-table cache");
+      }
+    }
+
+    // 2. Batches of 2-4 lanes with mixed lengths (some under, some past the window), and multi-row lanes.
+    const std::vector<std::vector<splash::ops::AttentionLane>> batches = {
+        {{0u, 1u, window - 5u, pages},
+         {1u, 1u, window + 300u, pages},
+         {2u, 1u, 2u * window + 17u, pages},
+         {3u, 1u, 1500u, pages}},
+        {{0u, 2u, 1000u, pages}, {2u, 1u, window + 63u, pages}},
+        {{0u, 4u, window + 100u, pages}, {4u, 1u, window - 10u, pages}, {5u, 7u, window + 4097u, pages}},
+    };
+    for (const auto &batch : batches) {
+      checkAgainstShiftedRef(batch, splash::ops::SparsePass::Prediction, predCache,
+                             "batched draft window differs from shifted-table reference");
+      checkAgainstShiftedRef(batch, splash::ops::SparsePass::Prediction, fp8PredCache,
+                             "batched draft window (FP8) differs from shifted-table reference");
+    }
+
+    // 3. Positions at or under the window, and the page-boundary edges around it.
+    // Up to W + 31 no page is skipped; from W + 32 on one page is skipped and the lane
+    // starts at the page-aligned window start.
+    for (const uint32_t pos : {window - 1u, window, window + 1u, window + 31u, window + 32u, window + 33u}) {
+      const std::vector<splash::ops::AttentionLane> lane{{0u, 1u, pos, pages}};
+      checkAgainstShiftedRef(lane, splash::ops::SparsePass::Prediction, predCache,
+                             "edge position differs from its page-aligned window reference");
+      if (pos < window + kPage) {
+        run(draft, predCache, lane, splash::ops::SparsePass::Prediction, in);
+        const auto got = readUpdate(draft, 1u);
+        run(refFull, predCache, lane, splash::ops::SparsePass::Prediction, in);
+        require(got == readUpdate(refFull, 1u), "context at or under the window changed bits");
+      }
+    }
+    for (const uint32_t pos : {window - 1u, window, window + 1u}) {
+      const std::vector<splash::ops::AttentionLane> lanes{{0u, 1u, pos - 300u, pages}, {1u, 2u, pos, pages}};
+      checkAgainstShiftedRef(lanes, splash::ops::SparsePass::Prediction, predCache,
+                             "ragged batch around window start changed bits");
+    }
+
+    // 4. Target pass past the window is unaffected.
+    for (const auto &targetLanes : std::vector<std::vector<splash::ops::AttentionLane>>{
+             {{0u, 1u, 3u * window + 77u, pages}},
+             {{0u, 3u, 2u * window + 11u, pages}, {3u, 1u, window + 40u, pages}}}) {
+      run(draft, targetCache, targetLanes, splash::ops::SparsePass::Target, in);
+      const auto got = readUpdate(draft, targetLanes.back().rowOffset + targetLanes.back().rows);
+      run(refFull, targetCache, targetLanes, splash::ops::SparsePass::Target, in);
+      require(got == readUpdate(refFull, targetLanes.back().rowOffset + targetLanes.back().rows),
+              "target pass was windowed");
+    }
+
+    // 5. New key/value rows land at P + slotBias under the ORIGINAL (shuffled) page table, and nowhere else.
+    for (const bool batched : {false, true}) {
+      std::vector<splash::ops::AttentionLane> lanes = batched
+          ? std::vector<splash::ops::AttentionLane>{{0u, 2u, 2u * window + 37u, pages},
+                                                     {2u, 1u, window + 129u, pages}}
+          : std::vector<splash::ops::AttentionLane>{{0u, 3u, 2u * window + 37u, pages}};
+      std::vector<splash::ops::AttentionLane> refLanes;
+      for (const auto &lane : lanes)
+        refLanes.push_back(shiftLane(lane, window, pages.sizeBytes(), backend));
+
+      auto freshPred = makeHistory(false);
+      populate(freshPred, false);
+      const uint64_t kvBytes = uint64_t{kCtx} * SPARSE_MQA_WIDTH * 2u, idxBytes = uint64_t{kCtx} * SPARSE_INDEX_WIDTH;
+      auto refStoreCache = makeHistory(false);
+      std::vector<uint8_t> k0(kvBytes), v0(kvBytes), i0(idxBytes);
+      auto snapshot = [&]() {
+        std::memcpy(k0.data(), freshPred.keys.contents(), kvBytes);
+        std::memcpy(v0.data(), freshPred.values.contents(), kvBytes);
+        std::memcpy(i0.data(), freshPred.index.contents(), idxBytes);
+        std::memcpy(refStoreCache.keys.contents(), k0.data(), kvBytes);
+        std::memcpy(refStoreCache.values.contents(), v0.data(), kvBytes);
+        std::memcpy(refStoreCache.index.contents(), i0.data(), idxBytes);
+      };
+      snapshot();
+      run(draft, freshPred, lanes, splash::ops::SparsePass::Prediction, in);
+
+      run(refFull, refStoreCache, refLanes, splash::ops::SparsePass::Prediction, in);
+      require(!std::memcmp(freshPred.keys.contents(), refStoreCache.keys.contents(), kvBytes) &&
+                  !std::memcmp(freshPred.values.contents(), refStoreCache.values.contents(), kvBytes) &&
+                  !std::memcmp(freshPred.index.contents(), refStoreCache.index.contents(), idxBytes),
+              "draft pass wrote keys or values to unexpected slots");
+
+      std::vector<bool> written(kCtx, false);
+      for (const auto &lane : lanes)
+        for (uint32_t r = 0; r < lane.rows; ++r) {
+          const uint32_t slotPos = lane.position + r + 1u;
+          written[pageTable[slotPos / kPage] * kPage + slotPos % kPage] = true;
+        }
+      const auto *ka = static_cast<const uint8_t *>(freshPred.keys.contents());
+      const auto *kb = k0.data();
+      const auto *ia = static_cast<const uint8_t *>(freshPred.index.contents());
+      const auto *ib = i0.data();
+      bool sawExpectedChange = false;
+      for (uint32_t slot = 0; slot < kCtx; ++slot) {
+        bool sameK = true, sameI = true;
+        for (uint32_t b = 0; b < SPARSE_MQA_WIDTH * 2u; ++b)
+          if (ka[slot * SPARSE_MQA_WIDTH * 2u + b] != kb[slot * SPARSE_MQA_WIDTH * 2u + b]) sameK = false;
+        for (uint32_t b = 0; b < SPARSE_INDEX_WIDTH; ++b)
+          if (ia[slot * SPARSE_INDEX_WIDTH + b] != ib[slot * SPARSE_INDEX_WIDTH + b]) sameI = false;
+        if (written[slot]) {
+          require(!sameK && !sameI, "draft pass did not write all expected cache slots");
+          sawExpectedChange = true;
+        } else {
+          require(sameK && sameI, "draft pass overwrote cache slots outside P + slotBias");
+        }
+      }
+      require(sawExpectedChange, "draft pass did not change the expected cache slots");
+    }
+  }
+}
+
 void streamedExperts(MetalBackend &backend) {
   constexpr uint32_t kUnique = 4;
   constexpr uint32_t kLayers = 2;
@@ -3324,6 +3630,7 @@ int main(int argc, char **argv) {
     q8Prefill(backend);
     multiRequestKernels(backend);
     attentionSplitBoundaryParity(backend);
+    draftWindow(backend);
     proxyDraftHeadAndFusedRoutes(backend);
     sizingAndStepScratch(backend);
     if (argc >= 3) {
