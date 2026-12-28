@@ -222,7 +222,7 @@ private:
   // Why a message failed: this Mac's K/V no longer follows the head's, which hears of it with the next answer.
   std::string failed_;
   // The command under way: the chunks of its rows that came and that were answered, the rows still to come, and the
-  // The messages of the chunks not answered yet, one for each chunk of a command.
+  // messages of the chunks not answered yet, at most a command's.
   std::shared_ptr<Chunks> chunks_;
   uint32_t came_ = 0, left_ = 0;
   std::atomic<uint32_t> answered_{0};

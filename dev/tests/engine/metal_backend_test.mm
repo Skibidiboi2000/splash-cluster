@@ -2020,19 +2020,20 @@ void malformedEventStepsRefused(const std::string &metallibPath) {
     rejects([&] { (void)submit({{3, event, 1, Signal}}); },
             "more dispatches than its command has",
             "an event step past the command's dispatches was submitted");
+    constexpr uint32_t most = MetalBackend::kMaximumCommandBuffers;
     std::vector<EventStep> signals;
-    for (uint64_t signal = 1; signal <= 512; ++signal)
+    for (uint64_t signal = 1; signal <= most; ++signal)
         signals.push_back({2, event, signal, Signal});
     rejects([&] { (void)submit(signals); }, "more command buffers than its queue holds",
-            "a command of 512 signals was submitted");
+            "a command of as many signals as the queue holds buffers was submitted");
     // A host step takes a command buffer, and one more when it keeps the GPU
     // awake.
-    const std::vector<EventStep> hostSteps(512, EventStep{2, {}, 0, Host, [] {}});
+    const std::vector<EventStep> hostSteps(most, EventStep{2, {}, 0, Host, [] {}});
     rejects([&] { (void)submit(hostSteps); }, "more command buffers than its queue holds",
-            "a command of 512 host steps was submitted");
-    const std::vector<EventStep> awakeSteps(256, EventStep{2, {}, 0, Host, [] {}, {}, HostStepGpu::Awake});
+            "a command of as many host steps as the queue holds buffers was submitted");
+    const std::vector<EventStep> awakeSteps(most / 2, EventStep{2, {}, 0, Host, [] {}, {}, HostStepGpu::Awake});
     rejects([&] { (void)submit(awakeSteps); }, "more command buffers than its queue holds",
-            "a command of 256 awake host steps was submitted");
+            "a command of half as many awake host steps was submitted");
     // A host step's alone, within the command, with no event step among them and no empty buffer.
     EventStep besideSignal{1, event, 1, Signal};
     besideSignal.beside = 1;
@@ -2053,22 +2054,22 @@ void malformedEventStepsRefused(const std::string &metallibPath) {
     beside.beside = 1;
     rejects([&] { (void)submit({beside, {1, event, 1, Signal}}); }, "among a host step's beside dispatches",
             "an event step among beside dispatches was submitted");
-    // 511 host steps take 512 command buffers; beside dispatches one more.
-    std::vector<EventStep> besideSteps(511, EventStep{2, {}, 0, Host, [] {}});
+    // One host step fewer takes as many command buffers as the queue holds; beside dispatches one more.
+    std::vector<EventStep> besideSteps(most - 1, EventStep{2, {}, 0, Host, [] {}});
     besideSteps.front() = beside;
     rejects([&] { (void)submit(besideSteps); }, "more command buffers than its queue holds",
-            "a command of 511 host steps, one with beside dispatches, was submitted");
+            "a command of one host step fewer, one with beside dispatches, was submitted");
     require(backend.healthy() && BackendInstrumentation::submittedCommands(backend) == 0,
             "a refused event step marked the backend unhealthy or submitted work");
-    // 511 signals take 512 command buffers, as many as the queue holds.
+    // One signal fewer takes as many command buffers as the queue holds.
     signals.pop_back();
     auto submitted = std::async(std::launch::async, [&] { return submit(signals); });
     require(submitted.wait_for(std::chrono::seconds(30)) == std::future_status::ready,
             "a command of as many command buffers as its queue holds did not finish");
     (void)submitted.get();
     id<MTLSharedEvent> native = (__bridge id<MTLSharedEvent>)event.nativeHandle();
-    require(*value == 2 && native.signaledValue == 511,
-            "a command of 511 signals did not run");
+    require(*value == 2 && native.signaledValue == most - 1,
+            "a command of as many signals as fit did not run");
     std::cout << "PASS malformed event steps are refused\n";
 }
 
@@ -2083,32 +2084,33 @@ void commandBreaksSplitBuffers(const std::string &metallibPath) {
     auto *value = static_cast<volatile uint32_t *>(buffer.contents());
     *value = 0;
     const uint32_t count = 1, one = 1;
+    constexpr uint32_t most = MetalBackend::kMaximumCommandBuffers;
     CommandGraph graph;
     std::vector<ComputeDispatch> chain;
-    for (uint32_t index = 0; index < 512; ++index) {
+    for (uint32_t index = 0; index < most; ++index) {
         graph.add("test_add_u32", {buffer}, {1, 1, 1}, {1, 1, 1});
         chain.push_back(addition(buffer, count, one));
-        if (index + 1 < 512) graph.split();
+        if (index + 1 < most) graph.split();
     }
     const std::vector<EventStep> steps(graph.command().events.begin(), graph.command().events.end());
-    require(steps.size() == 511 && steps.front().kind == Break && steps.front().before == 1 &&
-                steps.back().kind == Break && steps.back().before == 511,
+    require(steps.size() == most - 1 && steps.front().kind == Break && steps.front().before == 1 &&
+                steps.back().kind == Break && steps.back().before == most - 1,
             "a graph's splits did not become breaks after their dispatches");
     const std::vector<ComputeDispatch> dispatches(2, addition(buffer, count, one));
     const SharedEvent event = backend.newSharedEvent();
     rejects([&] { (void)backend.submitCommandAsync(Command{dispatches, std::vector<EventStep>{{1, event, 1, Break}}}); },
             "takes no event", "a break naming an event was submitted");
-    std::vector<EventStep> breaks(512, EventStep{1, {}, 0, Break});
+    std::vector<EventStep> breaks(most, EventStep{1, {}, 0, Break});
     rejects([&] { (void)backend.submitCommandAsync(Command{dispatches, breaks}); },
-            "more command buffers than its queue holds", "a command of 513 buffers was submitted");
+            "more command buffers than its queue holds", "a command of a buffer more than its queue holds was submitted");
     require(backend.healthy() && BackendInstrumentation::submittedCommands(backend) == 0,
             "a refused break marked the backend unhealthy or submitted work");
     auto submitted =
         std::async(std::launch::async, [&] { return backend.submitCommandAsync(Command{chain, steps}).wait(); });
     require(submitted.wait_for(std::chrono::seconds(30)) == std::future_status::ready,
-            "a command of 512 buffers did not finish");
+            "a command of as many buffers as its queue holds did not finish");
     const CommandTiming timing = submitted.get();
-    require(*value == 512 && timing.gpuSeconds > 0.0 && backend.healthy(),
+    require(*value == most && timing.gpuSeconds > 0.0 && backend.healthy(),
             "a command split by breaks did not run every buffer");
     std::cout << "PASS command buffer breaks split a command\n";
 }

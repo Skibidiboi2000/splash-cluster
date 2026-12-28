@@ -1801,8 +1801,7 @@ struct NemoChonk::Impl final {
         text(backend, rows, window) {
     chunkStreams.reserve(prefillChunks);
     chunkStreams.push_back(text.streams);
-    // A whole Mac's lone group cycles through its streams buffers; a split's
-    // chunks take two in turn, as its head runs one while another's go out.
+    // A split's chunks take two buffers in turn: the head runs one as another's streams go, the stage as they come.
     for (uint32_t c = 1; c < (part.whole() ? prefillChunks : std::min(2u, prefillChunks)); ++c) {
       chunkStreams.push_back(shared(backend, uint64_t{rows} * 3u * WIDE_WIDTH * 4u,
                                     "wide streams chunk " + std::to_string(c)));

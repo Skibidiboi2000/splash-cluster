@@ -272,8 +272,9 @@ static_assert(kCommandTimeoutSeconds > 0.0 && kResidencyKeepAliveSeconds > 0.0);
 // up pipelines; checkHealth, healthy, unhealthyReason, memoryStats and commandInFlight may run on any thread.
 class MetalBackend final {
 public:
-  // What the queue holds. A command takes one, one more for each signal and Hold, and one to three for each host step.
-  static constexpr uint32_t kMaximumCommandBuffers = 512;
+  // What the queue holds. A command takes one, one more for each signal and Hold, and one to three for each host step:
+  // six chunks of a NemoChonk prompt on two M1s about 625.
+  static constexpr uint32_t kMaximumCommandBuffers = 1024;
   // Buffers stay wired for the keep-alive after the last command; infinite: for the backend's life.
   explicit MetalBackend(std::string metallibPath,
                         double residencyKeepAliveSeconds = kResidencyKeepAliveSeconds,
