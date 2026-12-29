@@ -2063,23 +2063,45 @@ void draftWindow(MetalBackend &backend) {
         }
       const auto *ka = static_cast<const uint8_t *>(freshPred.keys.contents());
       const auto *kb = k0.data();
+      const auto *va = static_cast<const uint8_t *>(freshPred.values.contents());
+      const auto *vb = v0.data();
       const auto *ia = static_cast<const uint8_t *>(freshPred.index.contents());
       const auto *ib = i0.data();
-      bool sawExpectedChange = false;
-      for (uint32_t slot = 0; slot < kCtx; ++slot) {
-        bool sameK = true, sameI = true;
-        for (uint32_t b = 0; b < SPARSE_MQA_WIDTH * 2u; ++b)
-          if (ka[slot * SPARSE_MQA_WIDTH * 2u + b] != kb[slot * SPARSE_MQA_WIDTH * 2u + b]) sameK = false;
-        for (uint32_t b = 0; b < SPARSE_INDEX_WIDTH; ++b)
-          if (ia[slot * SPARSE_INDEX_WIDTH + b] != ib[slot * SPARSE_INDEX_WIDTH + b]) sameI = false;
-        if (written[slot]) {
-          require(!sameK && !sameI, "draft pass did not write all expected cache slots");
-          sawExpectedChange = true;
-        } else {
-          require(sameK && sameI, "draft pass overwrote cache slots outside P + slotBias");
+      auto checkSlots = [&] {
+        bool sawExpectedChange = false;
+        for (uint32_t slot = 0; slot < kCtx; ++slot) {
+          bool sameK = true, sameV = true, sameI = true;
+          for (uint32_t b = 0; b < SPARSE_MQA_WIDTH * 2u; ++b) {
+            if (ka[slot * SPARSE_MQA_WIDTH * 2u + b] != kb[slot * SPARSE_MQA_WIDTH * 2u + b])
+              sameK = false;
+            if (va[slot * SPARSE_MQA_WIDTH * 2u + b] != vb[slot * SPARSE_MQA_WIDTH * 2u + b])
+              sameV = false;
+          }
+          for (uint32_t b = 0; b < SPARSE_INDEX_WIDTH; ++b)
+            if (ia[slot * SPARSE_INDEX_WIDTH + b] != ib[slot * SPARSE_INDEX_WIDTH + b])
+              sameI = false;
+          if (written[slot]) {
+            require(!sameK && !sameI, "draft pass did not write all expected cache slots");
+            sawExpectedChange = true;
+          } else {
+            require(sameK && sameV && sameI,
+                    "draft pass overwrote cache slots outside P + slotBias");
+          }
         }
+        require(sawExpectedChange, "draft pass did not change the expected cache slots");
+      };
+      checkSlots();
+      const uint32_t outside = static_cast<uint32_t>(std::ranges::find(written, false) - written.begin());
+      require(outside < kCtx, "the fixture wrote every cache slot");
+      static_cast<uint8_t *>(freshPred.values.contents())[
+          uint64_t{outside} * SPARSE_MQA_WIDTH * 2u] ^= 1u;
+      bool rejected = false;
+      try {
+        checkSlots();
+      } catch (const std::runtime_error &) {
+        rejected = true;
       }
-      require(sawExpectedChange, "draft pass did not change the expected cache slots");
+      require(rejected, "the cache guard accepted a value-only write");
     }
   }
 }
