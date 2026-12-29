@@ -423,7 +423,11 @@ int withResident(engine::RuntimeBootstrapConfig config, const engine::NativeArgu
   } kvMemoryGuard{*target};
   core.prefillCheckpointTokens = 0;
   core.vocabularySize = ResidentModel::vocabulary;
-  core.weights = WeightResidencyConfig{&target->weightMemory(), admit, resources.idleReleaseSeconds * 1000};
+  core.weights = WeightResidencyConfig{
+      .weights = &target->weightMemory(),
+      .admit = admit,
+      .idleReleaseMilliseconds = resources.idleReleaseSeconds * 1000,
+      .canRelease = [&backend] { return !backend.commandInFlight(); }};
   connectToGovernor(core, governor);
   protocol::ProtocolLimits limits;
   limits.imagePatchPixels = core.imagePatchPixels;

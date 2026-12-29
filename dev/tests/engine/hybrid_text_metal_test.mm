@@ -2339,6 +2339,17 @@ void streamedExperts(MetalBackend &backend) {
   runStreamed(0, 4, false, wBase.bias, refL0R4, "post-eviction layer-0 reload parity failed");
 
   // E. WeightMemory release() / restore() lifecycle (including slotTables and refused restore).
+  CommandGraph busy;
+  splash::ops::RowCopy::add(busy, ht.input, {0u, WIDE_WIDTH, 0u},
+                            ht.update, {0u, WIDE_WIDTH, 0u}, 1u, WIDE_WIDTH);
+  auto busyTicket = backend.submitCommandAsync(busy.command());
+  const uint32_t chunksBefore = store.stats().chunks;
+  const uint64_t allocatedBefore = backend.memoryStats().allocatedBytes;
+  store.release();
+  require(!store.released() && store.stats().chunks == chunksBefore &&
+              backend.memoryStats().allocatedBytes == allocatedBefore && !store.liveChunks()->empty(),
+          "store release changed state under an in-flight command");
+  static_cast<void>(busyTicket.wait());
   store.release();
   require(store.released() && store.stats().liveBytes == 0 && store.stats().chunks == 0 && store.liveChunks()->empty(),
           "store release did not clear live memory");

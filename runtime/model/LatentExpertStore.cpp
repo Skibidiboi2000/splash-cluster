@@ -970,6 +970,7 @@ bool LatentExpertStore::released() const noexcept {
 
 void LatentExpertStore::release() {
   const std::lock_guard lock(impl_->mutex);
+  if (impl_->backend.commandInFlight()) return;
   impl_->stopAheadLocked();
   impl_->pendingAhead = {};
   if (impl_->released) return;
