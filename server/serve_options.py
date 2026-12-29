@@ -2,6 +2,7 @@
 parses them before .venv exists."""
 
 import argparse
+import ipaddress
 import math
 import os
 import re
@@ -443,21 +444,73 @@ def parse_split_share(value):
     raise argparse.ArgumentTypeError("must be auto, off or a channel count")
 
 
+def peer_address(value, *, require_port=False, default_port=8000):
+    """Return (host, port); brackets distinguish IPv6 from IPv6 plus a port."""
+    if not value:
+        raise ValueError("a peer needs a host")
+    host = None
+    port = None
+    if value.startswith("["):
+        if value.endswith("]"):
+            host = value[1:-1]
+            try:
+                ipaddress.IPv6Address(host)
+            except ValueError as error:
+                raise ValueError("invalid IPv6 address") from error
+        else:
+            host, separator, port_text = value[1:].partition("]:")
+            if (
+                not separator
+                or not host
+                or not port_text.isdigit()
+                or not 1 <= int(port_text) <= 65535
+            ):
+                raise ValueError("expected [IPv6]:PORT")
+            try:
+                ipaddress.IPv6Address(host)
+            except ValueError as error:
+                raise ValueError("invalid IPv6 address") from error
+            port = int(port_text)
+    else:
+        try:
+            ipaddress.IPv6Address(value)
+            host = value
+        except ValueError:
+            if value.count(":") > 1:
+                raise ValueError(
+                    "IPv6 addresses with a port must use [ADDRESS]:PORT"
+                )
+            host, separator, port_text = value.rpartition(":")
+            if not separator:
+                host = value
+            else:
+                if (
+                    not host
+                    or not port_text.isdigit()
+                    or not 1 <= int(port_text) <= 65535
+                ):
+                    raise ValueError("expected HOST:PORT")
+                port = int(port_text)
+    if require_port and port is None:
+        raise ValueError("a port is required")
+    return host, default_port if port is None else port
+
+
 def parse_address(value):
     """HOST:PORT of a Mac, as the split's options take it."""
-    host, colon, port = value.rpartition(":")
-    if not host or not colon or not port.isdigit() or not 0 < int(port) <= 65535:
-        raise argparse.ArgumentTypeError(f"{value} is not HOST:PORT")
+    try:
+        peer_address(value, require_port=True)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
     return value
 
 
 def parse_peer(value):
     """HOST[:PORT] of another server, port 8000 unless given."""
-    host, colon, port = value.partition(":")
-    if value.count(":") == 1:
-        parse_address(value)
-    elif not host and not colon:
-        raise argparse.ArgumentTypeError("a peer is HOST[:PORT]")
+    try:
+        peer_address(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
     return value
 
 

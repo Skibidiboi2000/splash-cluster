@@ -23,7 +23,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import cluster
+from . import cluster, serve_options
 
 SERVICE_TYPE = cluster.SERVICE_TYPE
 DEFAULT_PORT = 8000
@@ -214,13 +214,11 @@ def add_peer(addr):
 
 
 def split_peer(addr):
-    """A peer address as (host, port): host:port when the port is a real
-    one, else the whole string as host with the default port."""
-    if addr.count(":") == 1:
-        host, _, port_text = addr.partition(":")
-        if port_text.isdigit() and 1 <= int(port_text) <= 65535:
-            return host, int(port_text)
-    return addr, DEFAULT_PORT
+    """A peer address as (host, port), with brackets for IPv6 plus a port."""
+    try:
+        return serve_options.peer_address(addr, default_port=DEFAULT_PORT)
+    except ValueError:
+        return addr, DEFAULT_PORT
 
 
 # The dns_sd bindings, loaded once on first use.
