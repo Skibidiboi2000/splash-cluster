@@ -23,11 +23,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace splash::model::split {
 
@@ -197,50 +199,17 @@ private:
 struct Hello final {
   std::string body;
 
-  explicit Hello(std::string text) : body(std::move(text)) {}
-  [[nodiscard]] std::optional<uint32_t> number(std::string_view key) const {
-    std::string_view text = after(key);
-    return take(text);
-  }
-  [[nodiscard]] std::string_view text(std::string_view key) const {
-    const std::string_view value = after(key);
-    return value.starts_with('"') ? value.substr(1, value.find('"', 1) - 1) : std::string_view{};
-  }
-  [[nodiscard]] bool query() const { return after("query").starts_with("true"); }
-  [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> layers() const {
-    std::string_view text = after("layers");
-    if (!skip(text, '[')) return std::nullopt;
-    const std::optional<uint32_t> first = take(text);
-    if (!first || !skip(text, ',')) return std::nullopt;
-    const std::optional<uint32_t> end = take(text);
-    return end ? std::optional(std::pair(*first, *end)) : std::nullopt;
-  }
+  explicit Hello(std::string text);
+  [[nodiscard]] std::optional<uint32_t> number(std::string_view key) const;
+  [[nodiscard]] std::string_view text(std::string_view key) const;
+  [[nodiscard]] bool query() const;
+  [[nodiscard]] std::optional<std::pair<uint32_t, uint32_t>> layers() const;
 
 private:
-  // `mark` and the spaces around it.
-  [[nodiscard]] static bool skip(std::string_view &text, char mark) {
-    const auto spaces = [&] { text.remove_prefix(std::min(text.find_first_not_of(" \t\r\n"), text.size())); };
-    spaces();
-    if (!text.starts_with(mark)) return false;
-    text.remove_prefix(1);
-    spaces();
-    return true;
-  }
-  // What follows the key and its colon.
-  [[nodiscard]] std::string_view after(std::string_view key) const {
-    const std::string quoted = '"' + std::string(key) + '"';
-    const size_t found = body.find(quoted);
-    if (found == std::string::npos) return {};
-    std::string_view rest = std::string_view(body).substr(found + quoted.size());
-    return skip(rest, ':') ? rest : std::string_view{};
-  }
-  [[nodiscard]] static std::optional<uint32_t> take(std::string_view &text) {
-    uint32_t value = 0;
-    const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
-    if (error != std::errc()) return std::nullopt;
-    text.remove_prefix(size_t(end - text.data()));
-    return value;
-  }
+  std::map<std::string, uint32_t> numbers_;
+  std::map<std::string, std::string> strings_;
+  std::map<std::string, bool> booleans_;
+  std::map<std::string, std::vector<uint32_t>> arrays_;
 };
 
 // Where a stage takes the connection of its head's exchanges (ShareLink): a port

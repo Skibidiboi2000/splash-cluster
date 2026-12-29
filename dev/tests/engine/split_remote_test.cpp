@@ -241,8 +241,21 @@ void hellos() {
   const split::Hello query("{\"proto\":8,\"query\":true}");
   expect(query.query() && query.text("model").empty() && !query.number("yarn") && !query.layers(),
          "a query names no layers");
+  const split::Hello nested("{\"x\":{\"pages\":0},\"pages\":640}");
+  expect(nested.number("pages") == 640U,
+         "a nested key must not shadow a top-level key");
+  const split::Hello unterminated("{\"error\":\"unterminated");
+  expect(unterminated.text("error").empty(),
+         "an unterminated JSON string is not a value");
+  const split::Hello escaped("{\"error\":\"a \\\"quote\\\"\"}");
+  expect(escaped.text("error") == "a \"quote\"",
+         "JSON string escapes are decoded");
+  const split::Hello numeric_query("{\"query\":1}");
+  expect(!numeric_query.query(), "a number is not a boolean query");
   for (const char *broken : {"", "{", "{\"layers\":[1", "{\"layers\":[1,]}", "{\"layers\":3}", "{\"model\":\"ab"})
-    expect(!split::Hello(broken).layers() && !split::Hello(broken).number("proto"), "a broken hello has no values");
+    expect(!split::Hello(broken).layers() && !split::Hello(broken).number("proto") &&
+               split::Hello(broken).text("model").empty(),
+           "a broken hello has no values");
 }
 
 void passes() {

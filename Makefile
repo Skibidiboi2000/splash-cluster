@@ -376,6 +376,7 @@ ENGINE_CPP_SOURCES := \
 ENGINE_MM_SOURCES := \
 	runtime/ane/Handoff.mm \
 	runtime/ane/Program.mm \
+	runtime/model/SplitWire.mm \
 	runtime/model/NemoChonk.mm \
 	runtime/model/SafetensorsCheckpoint.mm \
 	runtime/model/ModelDescriptor.mm \
