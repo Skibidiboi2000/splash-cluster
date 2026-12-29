@@ -201,10 +201,10 @@ private:
   // Sends a pass after the notes left.
   bool send(const RemotePass &pass, uint16_t flags, uint32_t *id);
   // The next answer's header; a stage that lost its power meanwhile is found in about fifteen seconds.
-  bool awaitHeader(split::Header *header);
+  bool awaitHeader(split::Header *header, bool &late);
   // Reads the answer to message `id` up to its payload, whose size it gives;
   // a failed one's payload is the reason, which loses the stage.
-  bool answered(uint32_t id, const char *failure, uint64_t *bytes);
+  bool answered(uint32_t id, const char *failure, uint64_t *bytes, bool &late);
   // Reads the oldest quiet chunk's answer, or every one owed, in order.
   bool readOwed();
   bool settle();
