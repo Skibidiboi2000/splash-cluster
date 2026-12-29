@@ -117,6 +117,10 @@ def _reuse_or_write(destination, write, check):
             return
         except (models.ModelError, OSError) as error:
             print(f"Rebuilding the damaged {destination}: {error}", flush=True)
+            if is_held(destination):
+                raise models.ModelError(
+                    f"{destination} is being served; stop it, then rebuild"
+                ) from error
             shutil.rmtree(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     stage = Path(tempfile.mkdtemp(prefix=models.ENTRY_STAGING, dir=destination.parent))
