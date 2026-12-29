@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -47,6 +48,20 @@ MetalBuffer zeros(MetalBackend &backend, uint64_t bytes) {
 }
 
 uint16_t *bits(MetalBuffer b) { return static_cast<uint16_t *>(b.contents()); }
+
+double relativeError(double error, double norm) {
+  const double result = std::sqrt(error / norm);
+  require(std::isfinite(result), "relative error is not finite");
+  return result;
+}
+
+void testNonFiniteRelativeErrors() {
+  rejects([] { static_cast<void>(relativeError(std::numeric_limits<double>::quiet_NaN(), 1.0)); },
+          "relative error is not finite", "NaN relative error was accepted");
+  rejects([] { static_cast<void>(relativeError(1.0, 0.0)); },
+          "relative error is not finite", "zero-norm relative error was accepted");
+  require(relativeError(1.0, 4.0) == 0.5, "finite relative error changed");
+}
 
 // The last dense row and nine sparse rows span two pages. Only the newest
 // key and token zero carry nonzero values. A future key must never win.
@@ -445,7 +460,7 @@ void hostExperts(MetalBackend &backend) {
         error += (made - sum) * (made - sum);
         norm += sum * sum;
       }
-      worst = std::max(worst, std::sqrt(error / norm));
+      worst = std::max(worst, relativeError(error, norm));
     }
     std::cout << "host experts " << kQuantFormats[matrices[0].format].name << " then "
               << kQuantFormats[matrices[1].format].name << ": relative error " << worst << "\n";
@@ -535,7 +550,7 @@ void sharedExperts(MetalBackend &backend) {
       error += (a - b) * (a - b);
       norm += a * a;
     }
-    worst = std::max(worst, std::sqrt(error / norm));
+    worst = std::max(worst, relativeError(error, norm));
   }
   std::cout << "experts shared with the CPU: at most " << worst << " from the GPU's\n";
   require(worst < 0.01, "a route's experts differ where the CPU shares them");
@@ -3619,6 +3634,7 @@ int main(int argc, char **argv) {
     if (argc < 2 || argc > 4 || (argc == 4 && std::string_view(argv[3]) != "streamed"))
       throw std::invalid_argument("usage: hybrid-text METALLIB [NANO_DIRECTORY [streamed]]");
     MetalBackend backend(argv[1]);
+    testNonFiniteRelativeErrors();
     // Delta, sparse attention and the two expert projections share
     // scratch. Even a full-length score tile should fit the same arena.
     {
