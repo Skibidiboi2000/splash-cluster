@@ -10,7 +10,7 @@ CONTROL_PLANE_TESTS := kv-slot-format moe-formats ane-ffn-breaker engine-memory-
 	runtime-status json-writer slot-file kv-page-tier-host sparse-row-store ssd-readers slot-recycler cache-directory \
 	disk-space engine-cache persistent-cache ragged-scheduler model-boundary fake-memory timing-profile engine \
 	elastic-kv-pool protocol native-engine-loop native-fd-transport ane-ffn-calibration \
-	split-remote share-link nemo-turns
+	split-remote share-link nemo-turns thread-helper
 # The CPU tests.
 CPU_TESTS := vision-preparation attention-sweep backend-benchmark decode-profile teacher-logits \
 	expert-chunk-layout expert-routing verify-budget lookup-proposals thinking legacy-weight-cache \
@@ -193,6 +193,7 @@ $T/ane-ffn-calibration: dev/tests/engine/ane_ffn_calibration_test.cpp
 $T/split-remote: runtime/model/Remote.cpp runtime/model/NemoSplit.cpp dev/tests/engine/split_remote_test.cpp
 $T/share-link: runtime/model/ShareLink.cpp dev/tests/engine/share_link_test.cpp
 $T/nemo-turns: runtime/model/NemoTurns.cpp dev/tests/engine/nemo_turns_test.cpp
+$T/thread-helper: dev/tests/engine/test_threads_test.cpp
 $T/cache-property: dev/tests/engine/cache_property_test.cpp
 $T/engine-sim: dev/tests/engine/ProtocolPeer.cpp dev/tests/engine/TimingProfile.cpp \
 	dev/tests/engine/engine_sim_test.cpp
