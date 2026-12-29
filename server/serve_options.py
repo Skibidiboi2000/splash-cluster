@@ -477,9 +477,7 @@ def peer_address(value, *, require_port=False, default_port=8000):
             host = value
         except ValueError:
             if value.count(":") > 1:
-                raise ValueError(
-                    "IPv6 addresses with a port must use [ADDRESS]:PORT"
-                )
+                raise ValueError("IPv6 addresses with a port must use [ADDRESS]:PORT")
             host, separator, port_text = value.rpartition(":")
             if not separator:
                 host = value
@@ -501,7 +499,19 @@ def parse_address(value):
     try:
         peer_address(value, require_port=True)
     except ValueError as error:
-        raise argparse.ArgumentTypeError(str(error)) from None
+        # The split's old spelling also accepted IPv6:PORT without brackets.
+        host, separator, port_text = value.rpartition(":")
+        if (
+            not separator
+            or not host
+            or not port_text.isdigit()
+            or not 1 <= int(port_text) <= 65535
+        ):
+            raise argparse.ArgumentTypeError(str(error)) from None
+        try:
+            ipaddress.IPv6Address(host)
+        except ValueError:
+            raise argparse.ArgumentTypeError(str(error)) from None
     return value
 
 

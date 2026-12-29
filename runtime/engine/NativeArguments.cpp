@@ -217,7 +217,10 @@ NativeArguments parseNativeArguments(int argc, const char *const *argv, bool app
       if (colon == std::string_view::npos || colon == 0 || !parsePositive(value.substr(colon + 1), port) ||
           port > 65535)
         throw UsageError("--split-peer requires HOST:PORT");
-      resources.splitPeer = std::string(value);
+      std::string host(value.substr(0, colon));
+      if (host.size() >= 2 && host.front() == '[' && host.back() == ']')
+        host = host.substr(1, host.size() - 2);
+      resources.splitPeer = host + std::string(value.substr(colon));
     } else if (option == "--ane") {
       resources.aneFfn.enabled = isFirst("on", "off");
     } else if (apple7Or8 && option == "--ane-ffn-share") {

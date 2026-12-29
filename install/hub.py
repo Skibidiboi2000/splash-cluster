@@ -594,10 +594,15 @@ def _remove_references(folder, commit):
 
 
 def _remove_repository(folder):
-    """Remove the folders the Hub cache keeps of a repository, then its own,
-    unless something else, a user's file or another tool's, lies in it."""
-    names = ("snapshots", "blobs", "refs", "trees", ".no_exist")
-    for name in names:
+    """Remove Hub metadata once no snapshot remains, preserving unknown files.
+    Keep an empty snapshots directory when unknown files keep the repo folder.
+    """
+    if not any((folder / "snapshots").glob("*")):
+        for name in ("refs", ".no_exist"):
+            path = folder / name
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+    for name in ("snapshots", "blobs", "refs", "trees", ".no_exist"):
         path = folder / name
         if path.exists() and not any(
             entry.is_file() or entry.is_symlink() for entry in path.rglob("*")
@@ -605,6 +610,9 @@ def _remove_repository(folder):
             shutil.rmtree(path)
     with suppress(OSError):
         folder.rmdir()
+    if folder.is_dir():
+        # HF requires this directory while an unknown file keeps the repo folder.
+        (folder / "snapshots").mkdir(exist_ok=True)
 
 
 def _identities(paths, status):

@@ -314,6 +314,18 @@ void testSplitShare() {
           "a --split-share of no channels was taken");
 }
 
+// A split peer is stored without brackets around its IPv6 host, so both the
+// Python and native connection paths can split host and port at the last colon.
+void testSplitPeer() {
+  const ModelDirectory model;
+  const auto peer = [&](const std::string &address) {
+    return parse(model, {"auto", "auto", "--split-peer", address}).resources.splitPeer;
+  };
+  require(peer("10.55.0.2:9330") == "10.55.0.2:9330", "IPv4 split peer changed");
+  require(peer("[::1]:9330") == "::1:9330", "brackets reached the native split peer");
+  require(peer("::1:9330") == "::1:9330", "legacy IPv6 split peer was not read");
+}
+
 // A target the resident engine serves (NemoChonk) splits once, into its first
 // layers and all after them, and its Macs lend each other experts by the same option.
 void testResidentSplit() {
@@ -585,7 +597,8 @@ int main(int argc, char **argv) {
     testNeuralEngine();
     testInt8Activations();
     testSplitShare();
-  testResidentSplit();
+    testSplitPeer();
+    testResidentSplit();
     testVerifyRows();
     testContendedPrefillRows();
     testPleFileCacheDefault();

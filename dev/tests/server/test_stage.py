@@ -63,6 +63,13 @@ class ListenerTests(unittest.TestCase):
         listener.close()
         self.assertFalse(stage.listens(address))
 
+    def test_ipv6_listens_accepts_brackets_and_legacy_form(self):
+        listener = stage.Listener("::1", 0)
+        self.addCleanup(listener.close)
+        for address in (f"[::1]:{listener.port}", f"::1:{listener.port}"):
+            with self.subTest(address=address):
+                self.assertTrue(stage.listens(address))
+
     def test_a_stage_keeps_its_own_layers(self):
         _, address, result = self.listen((30, 40))
         self.assertEqual(stage.assign(address, 40), 30)

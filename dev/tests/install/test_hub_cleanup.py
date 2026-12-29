@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from huggingface_hub import scan_cache_dir
+
 from install import hub
 
 
@@ -21,7 +23,7 @@ class HubCleanupSafetyTests(unittest.TestCase):
         self.entry = self.snapshot / "weight"
         self.entry.symlink_to(self.blob)
 
-    def test_release_preserves_unrelated_cache_directories(self):
+    def test_release_removes_hub_metadata_but_preserves_unrelated_files(self):
         refs = self.repo / "refs"
         refs.mkdir()
         (refs / "main").write_text(self.other)
@@ -34,9 +36,10 @@ class HubCleanupSafetyTests(unittest.TestCase):
 
         hub.release([self.entry], [], [])
 
-        self.assertEqual((refs / "main").read_text(), self.other)
+        self.assertFalse(refs.exists())
+        self.assertFalse((self.repo / ".no_exist").exists())
         self.assertEqual((trees / "keep").read_text(), "other tool")
-        self.assertEqual((noexist / "keep").read_text(), "user file")
+        self.assertEqual(scan_cache_dir(self.cache).warnings, [])
 
     def test_release_removes_a_fully_empty_repository(self):
         hub.release([self.entry], [], [])

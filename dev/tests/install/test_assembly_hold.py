@@ -47,9 +47,7 @@ class HeldAssemblyTests(unittest.TestCase):
                     assembly.build(root, record, files, current=link)
 
                 self.assertEqual(destination.stat().st_ino, old_inode)
-                self.assertEqual(
-                    (destination / "model.json").read_text(), "{broken"
-                )
+                self.assertEqual((destination / "model.json").read_text(), "{broken")
             finally:
                 held_record.close()
 

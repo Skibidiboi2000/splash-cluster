@@ -3587,7 +3587,10 @@ class UpstreamTest(unittest.TestCase):
         folder = self.cache / hub.folder_name(MODEL)
         (folder / "notes.md").write_text("mine")
         self.remove(chosen)
-        self.assertEqual([p.name for p in folder.iterdir()], ["notes.md"])
+        self.assertEqual(
+            sorted(p.name for p in folder.iterdir()), ["notes.md", "snapshots"]
+        )
+        self.assertEqual((folder / "notes.md").read_text(), "mine")
 
     def test_a_record_that_cannot_be_read_frees_nothing(self):
         # It may link any file, which a rebuild without the Hub would need.

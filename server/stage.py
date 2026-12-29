@@ -163,12 +163,20 @@ class Listener:
         self._listener.close()
 
 
+def _endpoint(address):
+    """The host and port of `address`, without IPv6 brackets for socket APIs."""
+    host, _, port = address.rpartition(":")
+    if host.startswith("[") and host.endswith("]"):
+        host = host[1:-1]
+    return host, int(port)
+
+
 def _ask(address, body, deadline):
     """The answer of the stage at `address` to a hello of `body`."""
-    host, _, port = address.rpartition(":")
+    host, port = _endpoint(address)
     while True:
         try:
-            connection = socket.create_connection((host, int(port)), timeout=10.0)
+            connection = socket.create_connection((host, port), timeout=10.0)
             break
         except OSError as error:
             # The stage may start after its head, and a Thunderbolt bridge
@@ -196,9 +204,9 @@ def _ask(address, body, deadline):
 def listens(address):
     """Whether the stage at `address` takes a connection, its engine's or, before
     that has the port, its server's."""
-    host, _, port = address.rpartition(":")
+    host, port = _endpoint(address)
     try:
-        socket.create_connection((host, int(port)), timeout=5.0).close()
+        socket.create_connection((host, port), timeout=5.0).close()
     except OSError:
         return False
     return True
