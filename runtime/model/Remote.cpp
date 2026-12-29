@@ -30,6 +30,15 @@ constexpr int kLateMilliseconds = 5000;
 constexpr const char *kEnded = "the stage stopped answering (the connection ended)";
 constexpr const char *kFailed = "the stage stopped answering (the connection failed)";
 
+struct RestoreIdleProbes final {
+  int fd;
+  bool &late;
+  RestoreIdleProbes(int fd, bool &late) : fd(fd), late(late) {}
+  ~RestoreIdleProbes() {
+    if (late) split::allowProbes(fd, split::kIdleProbes);
+  }
+};
+
 } // namespace
 
 size_t RemotePass::Captures::bytes() const noexcept {
@@ -167,18 +176,16 @@ bool SocketRemote::lose(std::string why, bool ended) {
   return false;
 }
 
-bool SocketRemote::awaitHeader(split::Header *header) {
+bool SocketRemote::awaitHeader(split::Header *header, bool &late) {
   pollfd wait{fd_, POLLIN, 0};
-  const bool late = ::poll(&wait, 1, kLateMilliseconds) == 0;
+  late = ::poll(&wait, 1, kLateMilliseconds) == 0;
   if (late) split::allowProbes(fd_, split::kAwaitedProbes);
-  const bool came = split::readHeader(fd_, header);
-  if (late) split::allowProbes(fd_, split::kIdleProbes);
-  return came;
+  return split::readHeader(fd_, header);
 }
 
-bool SocketRemote::answered(uint32_t id, const char *failure, uint64_t *bytes) {
+bool SocketRemote::answered(uint32_t id, const char *failure, uint64_t *bytes, bool &late) {
   split::Header answer;
-  if (!awaitHeader(&answer)) return lose(kEnded);
+  if (!awaitHeader(&answer, late)) return lose(kEnded);
   if (answer.id != id) return lose("the stage answered a message that was not sent");
   if (answer.flags & split::kFail) {
     std::string text(size_t(answer.bytes), '\0');
@@ -222,7 +229,9 @@ bool SocketRemote::pass(const RemotePass &pass) {
   if (pass.kind != split::kPrefill && !kept_.empty()) return lose("the stage still keeps a prompt's captures");
   uint32_t id = 0;
   uint64_t bytes = 0;
-  if (!send(pass, 0, &id) || !answered(id, "the stage refused the pass: ", &bytes)) return false;
+  bool late = false;
+  RestoreIdleProbes restore{fd_, late};
+  if (!send(pass, 0, &id) || !answered(id, "the stage refused the pass: ", &bytes, late)) return false;
   // The stream of the rows read back, then the captures of the quiet chunks
   // before this one and its own, layer by layer in the order they went out.
   const size_t stream = size_t(pass.back) * pass.rowBytes;
@@ -266,7 +275,9 @@ bool SocketRemote::readOwed() {
   const uint32_t id = owed_.front();
   owed_.pop_front();
   uint64_t bytes = 0;
-  if (!answered(id, "the stage refused the pass: ", &bytes)) return false;
+  bool late = false;
+  RestoreIdleProbes restore{fd_, late};
+  if (!answered(id, "the stage refused the pass: ", &bytes, late)) return false;
   return !bytes || lose("the stage sent the wrong number of bytes back");
 }
 
@@ -288,7 +299,9 @@ bool SocketRemote::control(split::Op op, int seq, uint32_t pos, uint32_t a) {
   h.a = int(a);
   if (!split::writeMessage(fd_, h, nullptr, 0)) return lose(kFailed);
   split::Header answer;
-  if (!awaitHeader(&answer)) return lose(kEnded);
+  bool late = false;
+  RestoreIdleProbes restore{fd_, late};
+  if (!awaitHeader(&answer, late)) return lose(kEnded);
   if (answer.id != h.id) return lose("the stage answered a message that was not sent");
   // The stage answers in order: a payload left unread would be the next header.
   std::vector<uint8_t> drop(size_t(answer.bytes));
@@ -330,7 +343,9 @@ bool SocketRemote::tell(split::Header h, std::span<const iovec> parts, uint32_t 
 bool SocketRemote::hear(uint32_t id, void *data, size_t bytes) {
   const std::lock_guard lock(mutex_);
   uint64_t sent = 0;
-  if (isLost() || fd_ < 0 || !answered(id, "the stage refused the pass: ", &sent)) return false;
+  bool late = false;
+  RestoreIdleProbes restore{fd_, late};
+  if (isLost() || fd_ < 0 || !answered(id, "the stage refused the pass: ", &sent, late)) return false;
   if (sent != bytes) return lose("the stage sent the wrong number of bytes back");
   return split::readExact(fd_, data, bytes) || lose(kEnded);
 }

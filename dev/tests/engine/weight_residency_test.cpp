@@ -84,6 +84,19 @@ void testReleaseOnlyHeldWeightsOfAnIdleEngine() {
           "a release request did not release held weights at once");
 }
 
+void testReleaseWaitsForTheBackendCommand() {
+  Weights weights;
+  bool allowed = false;
+  WeightResidency residency(
+      {.weights = &weights, .admit = test::admitAll,
+       .canRelease = [&allowed] { return allowed; }});
+  require(!residency.release(true, std::nullopt) && !weights.released(),
+          "the weights were released while the backend command was active");
+  allowed = true;
+  require(residency.release(true, std::nullopt) && weights.released(),
+          "the deferred release did not run after the command ended");
+}
+
 // A restore takes back an image a call; the last counts it; the snapshot
 // follows it.
 void testRestoreTakesBackAPartACall() {
@@ -248,6 +261,7 @@ int main(int argc, char **argv) {
   static constexpr test::TestCase kTests[] = {
       {"testResidencyNeedsItsWeightsAndAdmission", testResidencyNeedsItsWeightsAndAdmission},
       {"testReleaseOnlyHeldWeightsOfAnIdleEngine", testReleaseOnlyHeldWeightsOfAnIdleEngine},
+      {"testReleaseWaitsForTheBackendCommand", testReleaseWaitsForTheBackendCommand},
       {"testRestoreTakesBackAPartACall", testRestoreTakesBackAPartACall},
       {"testARefusedRestoreGivesTheFailure", testARefusedRestoreGivesTheFailure},
       {"testTheStorePartComesBackInOneAdmissionAfterTheImages",

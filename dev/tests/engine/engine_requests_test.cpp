@@ -379,6 +379,11 @@ void testCancelledPromptBesideACommandIsReadOn() {
   h.engine.cancel(2, h.now());
   require(h.engine.commandInFlight() && h.model.snapshots == snapshots,
           "a cancelled prompt's state was taken while a command was in flight");
+  h.engine.cancel(2, h.now());
+  require(h.engine.commandInFlight() && h.model.snapshots == snapshots &&
+              h.events.reasons.find(2) == h.events.reasons.end() &&
+              h.engine.snapshot().cancelled == 0,
+          "a repeated cancel bypassed the deferred end");
   *hold = true;
   h.runUntilIdle();
   require(h.engine.snapshot().cancelled == 1 && h.engine.snapshot().completed == 2, "a request ended otherwise");

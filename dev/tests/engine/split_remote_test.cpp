@@ -666,26 +666,27 @@ void nemoLink() {
   expect(seen[11].words() == std::vector<uint32_t>{1, 5, 1, 0, 3, 0}, "a plan of the same pages names none");
 }
 
+int probeCount(int fd) {
+  int count = 0;
+  socklen_t length = sizeof count;
+  ::getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, &length);
+  return count;
+}
+
 // An idle connection outlasts a Mac that sleeps. While an answer is late, the kernel's probes watch the other end closely.
 void patience() {
   sockaddr_in address{};
   const int listener = listenHere(&address);
-  const auto probes = [](int fd) {
-    int count = 0;
-    socklen_t length = sizeof count;
-    ::getsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &count, &length);
-    return count;
-  };
   const int fd = dialHere(ntohs(address.sin_port));
   split::tune(fd, 0);
-  expect(probes(fd) == split::kIdleProbes, "an idle connection gives up on a sleeping Mac");
+  expect(probeCount(fd) == split::kIdleProbes, "an idle connection gives up on a sleeping Mac");
   expect(split::reaches(fd), "this Mac does not reach itself");
   std::atomic<int> late{0};
   std::thread stage([&, other = ::accept(listener, nullptr, nullptr)] {
     Message message;
     if (receive(other, &message)) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5500));
-      late = probes(fd);
+      late = probeCount(fd);
       answer(other, message);
     }
     ::close(other);
@@ -694,7 +695,41 @@ void patience() {
     SocketRemote remote(fd);
     expect(remote.rewind(1, 0), "a late answer lost the stage");
     expect(late == split::kAwaitedProbes, "a late answer is not watched");
-    expect(probes(fd) == split::kIdleProbes, "the connection stays impatient after a late answer");
+    expect(probeCount(fd) == split::kIdleProbes, "the connection stays impatient after a late answer");
+  }
+  stage.join();
+  ::close(listener);
+}
+
+void payloadPatience() {
+  sockaddr_in address{};
+  const int listener = listenHere(&address);
+  const int fd = dialHere(ntohs(address.sin_port));
+  split::tune(fd, 0);
+  std::atomic<int> duringPayload{-1};
+  std::thread stage([&, other = ::accept(listener, nullptr, nullptr)] {
+    Message message;
+    if (receive(other, &message)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5500));
+      split::Header h = message.header;
+      h.bytes = sizeof(uint32_t);
+      h.flags = 0;
+      if (::write(other, &h, sizeof h) == sizeof h) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        duringPayload = probeCount(fd);
+        const uint32_t payload = 7;
+        ::write(other, &payload, sizeof payload);
+      }
+    }
+    ::close(other);
+  });
+  {
+    SocketRemote remote(fd);
+    expect(remote.rewind(1, 0), "a late header and payload did not complete");
+    expect(duringPayload == split::kAwaitedProbes,
+           "the awaited probes were restored before the payload");
+    expect(probeCount(fd) == split::kIdleProbes,
+           "the idle probes were not restored after the payload");
   }
   stage.join();
   ::close(listener);
@@ -706,6 +741,7 @@ int main() {
   opens();
   shares();
   patience();
+  payloadPatience();
   passes();
   layouts();
   badAnswers();

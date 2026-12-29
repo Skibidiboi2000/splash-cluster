@@ -25,6 +25,7 @@ struct WeightResidencyConfig final {
   model::WeightMemory *weights = nullptr;
   metal::AllocationAdmission admit;
   double idleReleaseMilliseconds = std::numeric_limits<double>::infinity();
+  std::function<bool()> canRelease = [] { return true; };
 };
 
 // A restore takes back a part per call, so the engine answers frames in between.

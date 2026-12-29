@@ -58,7 +58,9 @@ void WeightResidency::abandon() {
 }
 
 bool WeightResidency::release(bool engineIdle, std::optional<double> idleMilliseconds) {
-  if (!held() || !engineIdle || (idleMilliseconds && *idleMilliseconds < config_.idleReleaseMilliseconds))
+  if (!held() || !engineIdle ||
+      (idleMilliseconds && *idleMilliseconds < config_.idleReleaseMilliseconds) ||
+      !config_.canRelease || !config_.canRelease())
     return false;
   config_.weights->release();
   if (idleMilliseconds)

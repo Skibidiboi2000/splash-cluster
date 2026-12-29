@@ -158,6 +158,8 @@ void Engine::cancel(uint64_t id, double now) {
   if (found == requests_.end())
     return;
   Request &active = found->second;
+  if (active.finalized || active.pendingEnd)
+    return;
   LaneEnd end{LaneOutcome::Cancelled, {}, 0, now >= active.request.deadlineMilliseconds};
   // Between two of its commands; one that runs leaves its state as it ends (apply). Room for the state may have to be
   // made, which another lane's command in flight forbids: the request then ends after it (settleEndedBetweenPasses).

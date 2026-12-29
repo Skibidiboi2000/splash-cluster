@@ -27,6 +27,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -47,6 +48,20 @@ MetalBuffer zeros(MetalBackend &backend, uint64_t bytes) {
 }
 
 uint16_t *bits(MetalBuffer b) { return static_cast<uint16_t *>(b.contents()); }
+
+double relativeError(double error, double norm) {
+  const double result = std::sqrt(error / norm);
+  require(std::isfinite(result), "relative error is not finite");
+  return result;
+}
+
+void testNonFiniteRelativeErrors() {
+  rejects([] { static_cast<void>(relativeError(std::numeric_limits<double>::quiet_NaN(), 1.0)); },
+          "relative error is not finite", "NaN relative error was accepted");
+  rejects([] { static_cast<void>(relativeError(1.0, 0.0)); },
+          "relative error is not finite", "zero-norm relative error was accepted");
+  require(relativeError(1.0, 4.0) == 0.5, "finite relative error changed");
+}
 
 // The last dense row and nine sparse rows span two pages. Only the newest
 // key and token zero carry nonzero values. A future key must never win.
@@ -445,7 +460,7 @@ void hostExperts(MetalBackend &backend) {
         error += (made - sum) * (made - sum);
         norm += sum * sum;
       }
-      worst = std::max(worst, std::sqrt(error / norm));
+      worst = std::max(worst, relativeError(error, norm));
     }
     std::cout << "host experts " << kQuantFormats[matrices[0].format].name << " then "
               << kQuantFormats[matrices[1].format].name << ": relative error " << worst << "\n";
@@ -535,7 +550,7 @@ void sharedExperts(MetalBackend &backend) {
       error += (a - b) * (a - b);
       norm += a * a;
     }
-    worst = std::max(worst, std::sqrt(error / norm));
+    worst = std::max(worst, relativeError(error, norm));
   }
   std::cout << "experts shared with the CPU: at most " << worst << " from the GPU's\n";
   require(worst < 0.01, "a route's experts differ where the CPU shares them");
@@ -2048,23 +2063,45 @@ void draftWindow(MetalBackend &backend) {
         }
       const auto *ka = static_cast<const uint8_t *>(freshPred.keys.contents());
       const auto *kb = k0.data();
+      const auto *va = static_cast<const uint8_t *>(freshPred.values.contents());
+      const auto *vb = v0.data();
       const auto *ia = static_cast<const uint8_t *>(freshPred.index.contents());
       const auto *ib = i0.data();
-      bool sawExpectedChange = false;
-      for (uint32_t slot = 0; slot < kCtx; ++slot) {
-        bool sameK = true, sameI = true;
-        for (uint32_t b = 0; b < SPARSE_MQA_WIDTH * 2u; ++b)
-          if (ka[slot * SPARSE_MQA_WIDTH * 2u + b] != kb[slot * SPARSE_MQA_WIDTH * 2u + b]) sameK = false;
-        for (uint32_t b = 0; b < SPARSE_INDEX_WIDTH; ++b)
-          if (ia[slot * SPARSE_INDEX_WIDTH + b] != ib[slot * SPARSE_INDEX_WIDTH + b]) sameI = false;
-        if (written[slot]) {
-          require(!sameK && !sameI, "draft pass did not write all expected cache slots");
-          sawExpectedChange = true;
-        } else {
-          require(sameK && sameI, "draft pass overwrote cache slots outside P + slotBias");
+      auto checkSlots = [&] {
+        bool sawExpectedChange = false;
+        for (uint32_t slot = 0; slot < kCtx; ++slot) {
+          bool sameK = true, sameV = true, sameI = true;
+          for (uint32_t b = 0; b < SPARSE_MQA_WIDTH * 2u; ++b) {
+            if (ka[slot * SPARSE_MQA_WIDTH * 2u + b] != kb[slot * SPARSE_MQA_WIDTH * 2u + b])
+              sameK = false;
+            if (va[slot * SPARSE_MQA_WIDTH * 2u + b] != vb[slot * SPARSE_MQA_WIDTH * 2u + b])
+              sameV = false;
+          }
+          for (uint32_t b = 0; b < SPARSE_INDEX_WIDTH; ++b)
+            if (ia[slot * SPARSE_INDEX_WIDTH + b] != ib[slot * SPARSE_INDEX_WIDTH + b])
+              sameI = false;
+          if (written[slot]) {
+            require(!sameK && !sameI, "draft pass did not write all expected cache slots");
+            sawExpectedChange = true;
+          } else {
+            require(sameK && sameV && sameI,
+                    "draft pass overwrote cache slots outside P + slotBias");
+          }
         }
+        require(sawExpectedChange, "draft pass did not change the expected cache slots");
+      };
+      checkSlots();
+      const uint32_t outside = static_cast<uint32_t>(std::ranges::find(written, false) - written.begin());
+      require(outside < kCtx, "the fixture wrote every cache slot");
+      static_cast<uint8_t *>(freshPred.values.contents())[
+          uint64_t{outside} * SPARSE_MQA_WIDTH * 2u] ^= 1u;
+      bool rejected = false;
+      try {
+        checkSlots();
+      } catch (const std::runtime_error &) {
+        rejected = true;
       }
-      require(sawExpectedChange, "draft pass did not change the expected cache slots");
+      require(rejected, "the cache guard accepted a value-only write");
     }
   }
 }
@@ -2339,6 +2376,17 @@ void streamedExperts(MetalBackend &backend) {
   runStreamed(0, 4, false, wBase.bias, refL0R4, "post-eviction layer-0 reload parity failed");
 
   // E. WeightMemory release() / restore() lifecycle (including slotTables and refused restore).
+  CommandGraph busy;
+  splash::ops::RowCopy::add(busy, ht.input, {0u, WIDE_WIDTH, 0u},
+                            ht.update, {0u, WIDE_WIDTH, 0u}, 1u, WIDE_WIDTH);
+  auto busyTicket = backend.submitCommandAsync(busy.command());
+  const uint32_t chunksBefore = store.stats().chunks;
+  const uint64_t allocatedBefore = backend.memoryStats().allocatedBytes;
+  store.release();
+  require(!store.released() && store.stats().chunks == chunksBefore &&
+              backend.memoryStats().allocatedBytes == allocatedBefore && !store.liveChunks()->empty(),
+          "store release changed state under an in-flight command");
+  static_cast<void>(busyTicket.wait());
   store.release();
   require(store.released() && store.stats().liveBytes == 0 && store.stats().chunks == 0 && store.liveChunks()->empty(),
           "store release did not clear live memory");
@@ -3608,6 +3656,7 @@ int main(int argc, char **argv) {
     if (argc < 2 || argc > 4 || (argc == 4 && std::string_view(argv[3]) != "streamed"))
       throw std::invalid_argument("usage: hybrid-text METALLIB [NANO_DIRECTORY [streamed]]");
     MetalBackend backend(argv[1]);
+    testNonFiniteRelativeErrors();
     // Delta, sparse attention and the two expert projections share
     // scratch. Even a full-length score tile should fit the same arena.
     {
