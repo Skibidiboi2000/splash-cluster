@@ -537,6 +537,7 @@ def release(entries, kept, owners, *, keep_shared=False) -> int:
                 _remove_empty(entry.parent, snapshot)
             if not snapshot.exists():
                 _remove_references(folder, snapshot.name)
+                (folder / "trees" / f"{snapshot.name}.json").unlink(missing_ok=True)
     for folder, blobs in named.items():
         with models.freeing():
             left = _identities((folder / "snapshots").rglob("*"), os.stat)
@@ -595,9 +596,13 @@ def _remove_references(folder, commit):
 def _remove_repository(folder):
     """Remove the folders the Hub cache keeps of a repository, then its own,
     unless something else, a user's file or another tool's, lies in it."""
-    for name in ("snapshots", "blobs", "refs", "trees", ".no_exist"):
-        if (folder / name).exists():
-            shutil.rmtree(folder / name)
+    names = ("snapshots", "blobs", "refs", "trees", ".no_exist")
+    for name in names:
+        path = folder / name
+        if path.exists() and not any(
+            entry.is_file() or entry.is_symlink() for entry in path.rglob("*")
+        ):
+            shutil.rmtree(path)
     with suppress(OSError):
         folder.rmdir()
 
