@@ -19,7 +19,6 @@ from server.chat_format import (
     FLINT,
     INKLING2,
     MUSE_GLIMMER,
-    NEMOCHONK,
     QWEN,
     TEKKEN,
     ChatFormat,
@@ -67,10 +66,6 @@ INKLING2_SAMPLING = SamplingDefaults(temperature=1.0, top_p=1.0, top_k=0)
 # What Muse Glimmer's release publishes (generation_config.json), and its GGUF
 # release states (general.sampling.temp, top_p, top_k).
 MUSE_GLIMMER_SAMPLING = SamplingDefaults(temperature=1.0, top_p=0.95, top_k=64)
-# What Mistral 5 Nano's GGUF releases state (general.sampling.temp, top_p, top_k, min_p).
-NEMOCHONK_SAMPLING = SamplingDefaults(temperature=1.0, top_p=1.0, top_k=0, min_p=0.005)
-
-
 @dataclass(frozen=True)
 class TokenizerRelease:
     """A release whose transformers tokenizer, in its tokenizer-compat/, serves
@@ -225,16 +220,6 @@ FAMILIES = (
         projector_type=gguf.MUSE_GLIMMER_PROJECTOR,
         text_fallback=True,
         video_format=MUSE_VIDEO,
-    ),
-    # Mistral 5 Nano. Some of its MLX conversions leave its tower out.
-    ModelFamily(
-        "NemoChonk-Nano-95B-A7B",
-        "tlwu/NemoChonk-Nano-95B-A7B-DFlash2",
-        NEMOCHONK,
-        NEMOCHONK_SAMPLING,
-        image_format=PIXTRAL_IMAGES,
-        projector_type=gguf.PIXTRAL_PROJECTOR,
-        text_fallback=True,
     ),
 )
 

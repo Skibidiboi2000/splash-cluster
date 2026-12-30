@@ -3600,7 +3600,7 @@ void verifyStagedImages(MetalBackend &backend, const std::filesystem::path &dire
   constexpr uint32_t split = 9, end = std::size(prompt);
   std::array<splash::ImageSpan, 2> images{};
   for (size_t i = 0; i < images.size(); ++i)
-    images[i] = {.offset = i ? split : 2u, .tokens = 4, .gridHeight = 4, .gridWidth = 4, .rowSeparators = true};
+    images[i] = {.offset = i ? split : 2u, .tokens = 5, .gridHeight = 4, .gridWidth = 4};
   const uint64_t imageBytes = images[0].pixelBytes(ResidentDecoder::imagePatchPixels);
   const uint32_t pages[] = {0}, scored[] = {1024, 2048};
 
@@ -3635,7 +3635,6 @@ void verifyStagedImages(MetalBackend &backend, const std::filesystem::path &dire
         std::this_thread::yield();
       }
       logits = ticket->wait()[0].scoreLogits;
-      require(ticket->sample().imageEncodeMilliseconds > 0, "image encode time was charged to the prompt's rows");
       require(encoded() == (to > split ? 2u : 1u), "a prefill encoded other images than those it reaches");
       from = to;
     }

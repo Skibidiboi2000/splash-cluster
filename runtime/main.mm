@@ -432,7 +432,7 @@ int withResident(engine::RuntimeBootstrapConfig config, const engine::NativeArgu
   connectToGovernor(core, governor);
   protocol::ProtocolLimits limits;
   limits.imagePatchPixels = core.imagePatchPixels;
-  limits.imageRowSeparators = ResidentModel::imageRowSeparators;
+  limits.imageRowBreaks = ResidentModel::imageRowBreaks;
   limits.maxPromptTokens = limits.maxLogicalOutputTokens = context;
   NativeRuntime loop(config.nativeLoop, cache, *target, std::move(output), limits);
   MemoryControl control(governor, backend, loop);

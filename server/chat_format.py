@@ -479,6 +479,7 @@ TEKKEN = ChatFormat(
     think_end_id=35,
     think_start_ids=(),
     call_open_id=9,
+    short_call_ids=True,
     call_syntax=ToolCallSyntax(
         name_open="",
         name_close="[ARGS]",
@@ -497,7 +498,10 @@ TEKKEN = ChatFormat(
     calls_in_reasoning=False,
     message_boundary="[/INST]",
     turn_openings=("[INST]",),
+    turn_follows=("[/INST]",),
     image_pad="[IMG]",
+    image_break="[IMG_BREAK]",
+    image_close="[IMG_END]",
 )
 # Only for the output of a thinking-enabled turn following tool results.
 # Keep TEKKEN's prompt-driven switch for user turns and explicit reasoning off.

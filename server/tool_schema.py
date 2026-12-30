@@ -1477,11 +1477,7 @@ def tool_grammar(
             side_grammars.append(
                 {"name": arguments, "lark_grammar": strict_arguments[name]}
             )
-        tag = syntax.call_tag
         opening = _function_opening(chat_format, name)
-        if syntax.arguments == "object":
-            tag = f"<[{chat_format.call_open_id}]>"
-            opening = f"{json.dumps(name)} <[{syntax.name_close_id}]>"
         if syntax.arguments == "json":
             opening += " " + json.dumps(syntax.json_prefix(name))
         tag = _token(syntax.call_tag, chat_format.call_open_id)

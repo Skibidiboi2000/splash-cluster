@@ -1648,7 +1648,6 @@ TEST(PixtralRestoreBoundary) {
   for (uint32_t tail = 0; tail <= 4; ++tail) {
     test::EngineHarness h({.pages = 32});
     ImageSpan image{44 + tail, 16, 8, 8, 0x1111, 0x2222};
-    image.rowSeparators = true;
     auto other = image;
     ++other.digestLo;
     const auto identity = [](const ImageSpan &span) {

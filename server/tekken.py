@@ -259,7 +259,6 @@ class Tekken:
             videos=[],
             video_urls=[],
             video_positions=[],
-            answering=bool(suffix) and not thinking,
             turn=None,
             output_format=output_format,
         )

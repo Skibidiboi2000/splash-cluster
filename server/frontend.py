@@ -457,14 +457,8 @@ class Frontend:
     def _image_token_count(self, prompt_tokens, prepared, widened=()):
         """The prompt's length once every placeholder is expanded; `widened` holds each video's tokens."""
         around = sum(map(len, self._image_tags()))
-        markers = (
-            sum(image.grid_height // 2 for image in prepared)
-            if self.chat_format == TEKKEN
-            else 0
-        )
         return (
             len(prompt_tokens)
-            + markers
             + sum(image.tokens - 1 + around for image in prepared)
             + sum(len(tokens) - 1 for tokens in widened)
         )

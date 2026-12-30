@@ -20,7 +20,7 @@ public:
   static constexpr uint32_t maximumContext = NemoChonk::maximumContext;
   static constexpr uint32_t maximumLanes = NemoChonk::maximumLanes;
   static constexpr uint32_t vocabulary = NemoChonk::vocabulary;
-  static constexpr bool imageRowSeparators = NemoChonk::imageRowSeparators;
+  static constexpr bool imageRowBreaks = NemoChonk::imageRowBreaks;
   static constexpr uint32_t imagePatchPixels = NemoChonk::imagePatchPixels;
   using ExpertStreaming = NemoExpertStreaming;
   // Of a split: the blocks a Mac holds, and a head's connection to its stage.

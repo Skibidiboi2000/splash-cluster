@@ -184,13 +184,7 @@ struct ImageSpan final {
   uint32_t frames = 1;
   uint32_t pool = 1;
 
-  // Pixtral interleaves a break or end token after each merged row.
-  // These positions count toward prefix restoration, but carry no pixels.
-  bool rowSeparators = false;
-
-  [[nodiscard]] uint64_t end() const noexcept {
-    return uint64_t{offset} + tokens + (rowSeparators ? gridHeight / 2 : 0);
-  }
+  [[nodiscard]] uint32_t end() const noexcept { return offset + tokens; }
   [[nodiscard]] ops::ImageGrid grid() const noexcept {
     return {gridHeight, gridWidth, contentHeight, contentWidth, frames, pool};
   }

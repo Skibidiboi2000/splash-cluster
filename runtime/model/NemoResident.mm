@@ -3574,7 +3574,8 @@ void NemoChonk::prepareImages(const ModelRequest &request, uint32_t laneIndex) {
   for (const auto &image : request.images) {
     const auto bytes = image.pixelBytes(imagePatchPixels);
     const auto width = image.gridWidth / 2, height = image.gridHeight / 2;
-    if (image.rowSeparators != imageRowSeparators || image.end() > request.prompt.size())
+    if (image.tokens != image.grid().promptTokens(true) || image.end() >= request.prompt.size() ||
+        request.prompt[image.end()] != 13)
       throw std::invalid_argument("invalid Pixtral image span");
     if (image.end() <= request.restoredTokens) {
       if (!image.pixelsOmitted) {
@@ -3588,7 +3589,7 @@ void NemoChonk::prepareImages(const ModelRequest &request, uint32_t laneIndex) {
     const auto input = shared(backend, bytes, "Pixtral image");
     std::memcpy(input.contents(), pixels.data(), bytes);
     pixels = pixels.subspan(bytes);
-    const auto output = shared(backend, image.tokens * Impl::rowBytes, "image embeddings");
+    const auto output = shared(backend, width * height * Impl::rowBytes, "image embeddings");
     // Each grid row has its own separator. Those positions keep the text
     // embedding even when the row straddles two prefill commands.
     for (uint32_t y = 0; y < height; ++y) {

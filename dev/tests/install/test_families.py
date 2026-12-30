@@ -9,6 +9,7 @@ from unittest import mock
 
 from install import families, launcher, models
 from server import serve_options
+from server.chat_format import TEKKEN
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -105,16 +106,6 @@ UNUSABLE = {
         "--strict-thinking",
         "--loop-adapter",
     },
-    # Its template tells the model its effort too.
-    "NemoChonk-Nano-95B-A7B": {
-        "--sparse-kv-memory",
-        "--disable-ane",
-        "--ane-ffn-share",
-        "--ane-ffn-minimum-rows",
-        "--recalibrate-ane",
-        "--strict-thinking",
-        "--loop-adapter",
-    },
     # The same, in a message to itself.
     "Muse-Glimmer-1.5-30B": {
         "--expert-memory",
@@ -135,7 +126,6 @@ CONTEXT = {
     "Inkling-2-Mini": (1010000, 1010000),
     "Qwen4-35B-A3B": (1048576, 1048576),
     "Muse-Glimmer-1.5-30B": (1048576, 1048576),
-    "NemoChonk-Nano-95B-A7B": (1048576, 1048576),
 }
 
 
@@ -208,12 +198,17 @@ class OptionReportTests(unittest.TestCase):
             report["Qwen3.5-122B-A10B"]["sampling"],
             {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0},
         )
-        self.assertEqual(report["NemoChonk-Nano-95B-A7B"]["sampling"]["min_p"], 0.005)
+        self.assertEqual(report["NemoChonk-Nano-95B-A7B"]["sampling"]["min_p"], 0.0)
         # --max-context takes at most the most context any family serves.
         self.assertEqual(
             serve_options.MAX_CONTEXT_TOKENS,
             max(facts["max_context_tokens"] for facts in engine_facts.values()),
         )
+
+    def test_nano_drafts_with_its_own_predictor(self):
+        family = families.named("NemoChonk-Nano-95B-A7B")
+        self.assertIsNone(family.draft_repo)
+        self.assertIs(family.chat_format, TEKKEN)
 
     def test_every_option_that_needs_a_fact_is_an_option_of_splash_serve(self):
         needs = {

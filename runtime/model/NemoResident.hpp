@@ -94,7 +94,7 @@ public:
   static constexpr uint32_t predictionDepth = 3;
   static constexpr uint32_t firstTextToken = 1000;
   static constexpr uint32_t maxExternalProposals = 7;
-  static constexpr bool imageRowSeparators = true;
+  static constexpr bool imageRowBreaks = true;
   static constexpr uint32_t imagePatchPixels = 14;
   static constexpr uint32_t expertLayers = 29;
   static constexpr uint32_t streamedPrefillGroupChunks = 4;

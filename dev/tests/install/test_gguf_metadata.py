@@ -18,7 +18,7 @@ from dev.tests.install import (
     test_gguf_inkling2,
     test_gguf_muse_glimmer,
     test_gguf_muse_glimmer_vision,
-    test_gguf_nemochonk,
+    test_gguf_tekken,
 )
 from dev.tests.installer_fixtures import (
     BYTE,
@@ -494,7 +494,7 @@ class GgufMetadataTests(unittest.TestCase):
             (inkling2.header_values(inkling2.UNSLOTH_METADATA),),
             (muse.header_values(), muse_vision.metadata(), muse_vision.tensors()),
             (muse.changed("tokenizer.ggml.pre", "llama4"),),
-            (test_gguf_nemochonk.header_values(),),
+            (test_gguf_tekken.nemochonk_metadata(),),
         )
         for key, known in (
             ("general.architecture", gguf.ARCHITECTURES),
@@ -514,7 +514,7 @@ class GgufMetadataTests(unittest.TestCase):
             (gguf.ADAPTER[:8], derived.hexdigest()),
             (
                 "5a8c1411",
-                "dd100cfd39ca63d73e09c43531393ad743f3c81d69fc969223c52be086f1b77a",
+                "b1706e867a01bdf1d7e7ac76a7d9bc54231627bb200dec57a19d7e6f8bd6ab71",
             ),
         )
 

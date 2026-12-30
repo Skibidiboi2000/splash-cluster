@@ -103,27 +103,30 @@ class TekkenTest(unittest.TestCase):
         self.assertEqual(list(ids[-2:]), [34, 35])
 
     def test_image_rows_separated_and_counted(self):
-        part = dict(
-            type="image_url",
-            image_url={
-                "url": "data:image/png;base64,"
-                + base64.b64encode(png_bytes(83, 55)).decode()
-            },
-        )
-        messages = [
-            dict(role="user", content=[part, dict(type="text", text="compare"), part])
-        ]
-        job = self.prepare(messages)
-        self.assertEqual(len(job.image_spans), 2)
-        for span in job.image_spans:
-            self.assertEqual(
-                list(job.prompt_tokens[span.offset : span.offset + 8]),
-                [10, 10, 10, 12, 10, 10, 10, 13],
+        for size, expected in (
+            ((84, 28), [10, 10, 10]),
+            ((84, 84), [10, 10, 10, 12, 10, 10, 10, 12, 10, 10, 10]),
+        ):
+            part = dict(
+                type="image_url",
+                image_url={
+                    "url": "data:image/png;base64,"
+                    + base64.b64encode(png_bytes(*size)).decode()
+                },
             )
-        self.assertEqual(
-            len(job.prompt_tokens),
-            self.app.count_tokens({"messages": messages}, deadline=fixtures.FOREVER),
-        )
+            messages = [dict(role="user", content=[part])]
+            job = self.prepare(messages)
+            self.assertEqual(len(job.image_spans), 1)
+            span = job.image_spans[0]
+            self.assertEqual(span.tokens, len(expected))
+            self.assertEqual(
+                list(job.prompt_tokens[span.offset : span.offset + span.tokens + 1]),
+                expected + [13],
+            )
+            self.assertEqual(
+                len(job.prompt_tokens),
+                self.app.count_tokens({"messages": messages}, deadline=fixtures.FOREVER),
+            )
 
     def test_strict_tool_uses_the_arguments_control(self):
         city = dict(
