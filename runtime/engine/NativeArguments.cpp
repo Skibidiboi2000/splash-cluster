@@ -1,6 +1,6 @@
 #include "engine/NativeArguments.hpp"
 #include "Supervision.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 
 #include <charconv>
 #include <cmath>

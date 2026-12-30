@@ -175,12 +175,12 @@ OWN: tuple[tuple[str, str, str], ...] = (
         "each thread rewrites its own lane and column's taps",
     ),
     (
-        "delta_product delta_product_gate",
+        "nemo_delta nemo_delta_gate",
         "state",
         "each thread rewrites its own rows and key columns of its head's state",
     ),
     (
-        "delta_product_gate_batch",
+        "nemo_delta_gate_batch",
         "*mem_addrs",
         "each thread rewrites its own rows and key columns of its lane and head's state",
     ),

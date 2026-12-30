@@ -104,7 +104,7 @@ $(METAL_TEST_ENV) $T/q8-paged-kv-metal $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/q8-page-storage $T/metal-backend.metallib
 $(METAL_TEST_ENV) $T/q8-flash-attention $T/production-and-test.metallib
 $(METAL_TEST_ENV) $T/q8-chunked-prefill $T/production-and-test.metallib
-$(METAL_TEST_ENV) $T/delta-product $(LIB)
+$(METAL_TEST_ENV) $T/nemo-delta $(LIB)
 $(METAL_TEST_ENV) $T/hybrid-text $(LIB)
 $(METAL_TEST_ENV) $T/nemo-stage $(LIB)
 $(METAL_TEST_ENV) $T/sparse-select $(LIB)
@@ -287,7 +287,7 @@ $T/q8-paged-kv-metal: dev/tests/engine/q8_paged_kv_metal_test.mm $T/production-a
 $T/q8-page-storage: dev/tests/engine/q8_page_storage_test.mm
 $T/q8-flash-attention: dev/tests/engine/q8_flash_attention_metal_test.mm $T/production-and-test.metallib
 $T/q8-chunked-prefill: dev/tests/engine/q8_chunked_prefill_metal_test.mm $T/production-and-test.metallib
-$T/delta-product: dev/tests/engine/delta_product_metal_test.mm $(LIB)
+$T/nemo-delta: dev/tests/engine/nemo_delta_metal_test.mm $(LIB)
 $T/hybrid-text: dev/tests/engine/hybrid_text_metal_test.mm $(LIB)
 $T/nemo-stage: dev/tests/engine/nemo_stage_test.mm $(LIB)
 $T/sparse-select: dev/tests/engine/sparse_select_metal_test.mm $(LIB)

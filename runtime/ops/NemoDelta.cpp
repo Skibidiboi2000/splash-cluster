@@ -1,4 +1,4 @@
-#include "ops/DeltaProduct.hpp"
+#include "ops/NemoDelta.hpp"
 
 #include "ops/BufferExtent.hpp"
 
@@ -8,8 +8,8 @@
 
 namespace splash::ops {
 
-void DeltaProduct::add(metal::CommandGraph &graph, const DeltaProductWeights &w, DeltaProductState &s,
-                       const DeltaProductBuffers &b, uint32_t rows, bool capture) {
+void NemoDelta::add(metal::CommandGraph &graph, const NemoDeltaWeights &w, NemoDeltaState &s,
+                       const NemoDeltaBuffers &b, uint32_t rows, bool capture) {
   if (!rows || rows > UINT32_MAX / GDP_K - GDP_TAPS)
     throw std::invalid_argument("invalid delta product row count");
   const uint32_t snapshots = capture ? rows : 1;
@@ -72,13 +72,13 @@ void DeltaProduct::add(metal::CommandGraph &graph, const DeltaProductWeights &w,
                              usePacked ? GDP_PACKED_WIDTH : GDP_OUTPUT,
                              usePacked ? GDP_PACKED_GATE_OFFSET : 0u};
   if (rows <= 16) {
-    graph.add("delta_product_gate",
+    graph.add("nemo_delta_gate",
               {b.convolved[0], b.convolved[1], b.convolved[2], usePacked ? b.packed : b.strength,
                usePacked ? b.packed : b.decay, w.logA, w.bias, s.memory, usePacked ? b.packed : b.gate, w.norm,
                b.output},
               scan, {GDP_HEADS, 1, 1}, {256, 1, 1});
   } else {
-    graph.add("delta_product",
+    graph.add("nemo_delta",
               {b.convolved[0], b.convolved[1], b.convolved[2], usePacked ? b.packed : b.strength,
                usePacked ? b.packed : b.decay, w.logA, w.bias, s.memory, b.recurrent},
               scan, {GDP_HEADS * (GDP_VALUE / 16u), 1, 1}, {128, 1, 1});
@@ -90,8 +90,8 @@ void DeltaProduct::add(metal::CommandGraph &graph, const DeltaProductWeights &w,
   if (!capture) s.slot = 0;
 }
 
-void DeltaProduct::addBatch(metal::CommandGraph &graph, const DeltaProductWeights &w,
-                            std::span<const DeltaBatchLane> lanes, const DeltaProductBuffers &b, uint32_t totalRows) {
+void NemoDelta::addBatch(metal::CommandGraph &graph, const NemoDeltaWeights &w,
+                            std::span<const DeltaBatchLane> lanes, const NemoDeltaBuffers &b, uint32_t totalRows) {
   if (lanes.empty() || lanes.size() > GDP_MAX_BATCH_LANES || !totalRows || !b.packed)
     throw std::invalid_argument("invalid delta product batch");
   requireBytes(b.packed, uint64_t{totalRows} * GDP_PACKED_WIDTH * 2, "delta batch packed");
@@ -135,13 +135,13 @@ void DeltaProduct::addBatch(metal::CommandGraph &graph, const DeltaProductWeight
             cp, {GDP_HEADS + 2u * GDP_HEADS * GDP_STEPS, nLanes, 1}, {GDP_KEY, 1, 1});
   graph.addresses(std::move(histAddrs), true);
 
-  graph.add("delta_product_gate_batch",
+  graph.add("nemo_delta_gate_batch",
             {b.convolved[0], b.convolved[1], b.convolved[2], b.packed, w.logA, w.bias, w.norm, b.output},
             sp, {GDP_HEADS, nLanes, 1}, {256, 1, 1});
   graph.addresses(std::move(memAddrs), true);
 }
 
-void DeltaProduct::commit(DeltaProductState &state, uint32_t acceptedRows) {
+void NemoDelta::commit(NemoDeltaState &state, uint32_t acceptedRows) {
   if (!acceptedRows) throw std::invalid_argument("empty verified prefix");
   requireBytes(state.memory, stateBytes * acceptedRows, "delta snapshot");
   for (uint32_t i = 0; i < widths.size(); ++i)

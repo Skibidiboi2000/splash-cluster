@@ -8,7 +8,7 @@
 #include "Bfloat16.hpp"
 #include "model/GgufLowBit.hpp"
 #include "model/LatentExpertStore.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 #include "model/ResidentDecoder.hpp"
 #include "model/StepScratch.hpp"
 #include "model/WeightSource.hpp"

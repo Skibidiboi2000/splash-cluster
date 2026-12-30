@@ -1,7 +1,7 @@
 #include "model/NemoStage.hpp"
 
 #include "StderrLine.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 #include "model/ShareLink.hpp"
 
 #include <algorithm>

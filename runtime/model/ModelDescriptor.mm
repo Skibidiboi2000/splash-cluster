@@ -1,5 +1,5 @@
 #include "ModelDescriptor.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 #include "GgufImage.hpp"
 #include "GgufTarget.hpp"
 #include "SafetensorsImage.hpp"

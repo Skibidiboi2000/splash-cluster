@@ -1,7 +1,7 @@
 #include "TestBuffers.hpp"
 #include "TestChecks.hpp"
 #include "Bfloat16.hpp"
-#include "ops/DeltaProduct.hpp"
+#include "ops/NemoDelta.hpp"
 
 #include <algorithm>
 #include <array>
@@ -25,8 +25,8 @@ using splash::metal::MetalBuffer;
 struct Fixture {
   MetalBackend &backend;
   std::mt19937 rng{179};
-  DeltaProductWeights weights;
-  DeltaProductBuffers buffers;
+  NemoDeltaWeights weights;
+  NemoDeltaBuffers buffers;
   static constexpr uint32_t rows = 9;
 
   MetalBuffer values(uint64_t count, float base = 0.0F) {
@@ -38,7 +38,7 @@ struct Fixture {
 
   explicit Fixture(MetalBackend &device) : backend(device) {
     for (uint32_t i = 0; i < 3; ++i) {
-      const auto width = DeltaProduct::widths[i];
+      const auto width = NemoDelta::widths[i];
       weights.convolution[i] = values(width * GDP_TAPS);
       buffers.projected[i] = values(width * rows);
       buffers.convolved[i] = sharedBuffer(backend, width * rows * 4);
@@ -53,18 +53,18 @@ struct Fixture {
     buffers.output = sharedBuffer(backend, GDP_OUTPUT * rows * 2);
   }
 
-  DeltaProductState initial(uint32_t slots = 1) {
-    DeltaProductState s;
-    s.memory = sharedBuffer(backend, slots * DeltaProduct::stateBytes);
+  NemoDeltaState initial(uint32_t slots = 1) {
+    NemoDeltaState s;
+    s.memory = sharedBuffer(backend, slots * NemoDelta::stateBytes);
     std::memset(s.memory.contents(), 0, s.memory.sizeBytes());
     for (uint32_t i = 0; i < 3; ++i) {
-      s.history[i] = sharedBuffer(backend, slots * DeltaProduct::widths[i] * (GDP_TAPS - 1) * 2);
+      s.history[i] = sharedBuffer(backend, slots * NemoDelta::widths[i] * (GDP_TAPS - 1) * 2);
       std::memset(s.history[i].contents(), 0, s.history[i].sizeBytes());
     }
     return s;
   }
 
-  void run(DeltaProductState &state, uint32_t offset, uint32_t count, bool capture = false) {
+  void run(NemoDeltaState &state, uint32_t offset, uint32_t count, bool capture = false) {
     auto b = buffers;
     auto part = [&](MetalBuffer &buffer) {
       const uint64_t stride = buffer.sizeBytes() / rows;
@@ -76,7 +76,7 @@ struct Fixture {
     part(b.gate);
     part(b.output);
     CommandGraph graph;
-    DeltaProduct::add(graph, weights, state, b, count, capture);
+    NemoDelta::add(graph, weights, state, b, count, capture);
     static_cast<void>(backend.submitCommandAsync(graph.dispatches()).wait());
   }
 };
@@ -95,7 +95,7 @@ void verifyRowNormalization(Fixture &f) {
   for (uint32_t r = 0; r < rows; ++r)
     std::fill_n(input + r * GDP_PACKED_WIDTH, GDP_PACKED_WIDTH, roundBfloat16(r % 2 ? 4.0F : 0.25F));
   for (uint32_t i = 0; i < 3; ++i) {
-    const auto width = DeltaProduct::widths[i];
+    const auto width = NemoDelta::widths[i];
     b.convolved[i] = sharedBuffer(f.backend, uint64_t{rows} * width * 4);
     w.convolution[i] = sharedBuffer(f.backend, width * GDP_TAPS * 2);
     auto *weights = static_cast<uint16_t *>(w.convolution[i].contents());
@@ -106,7 +106,7 @@ void verifyRowNormalization(Fixture &f) {
   b.output = sharedBuffer(f.backend, rows * GDP_OUTPUT * 2);
   for (const auto count : {rows, 8u}) {
     CommandGraph graph;
-    DeltaProduct::add(graph, w, state, b, count);
+    NemoDelta::add(graph, w, state, b, count);
     static_cast<void>(f.backend.submitCommandAsync(graph.dispatches()).wait());
     const auto *keys = static_cast<const float *>(b.convolved[1].contents());
     const float expected = 1.0F / std::sqrt(float(GDP_KEY));
@@ -154,7 +154,7 @@ void verify(Fixture &f) {
   f.run(split, 5, 1);
   f.run(split, 6, 3);
   require(std::equal(reference.begin(), reference.end(), output), "chunking changed gated rows");
-  require(!std::memcmp(full.memory.contents(), split.memory.contents(), DeltaProduct::stateBytes),
+  require(!std::memcmp(full.memory.contents(), split.memory.contents(), NemoDelta::stateBytes),
           "chunking changed the recurrent state");
   for (uint32_t i = 0; i < 3; ++i) {
     const auto bytes = split.history[i].sizeBytes();
@@ -166,9 +166,9 @@ void verify(Fixture &f) {
     auto speculative = f.initial(4);
     f.run(speculative, 0, 3);
     f.run(speculative, 3, 4, true);
-    DeltaProduct::commit(speculative, kept);
+    NemoDelta::commit(speculative, kept);
     f.run(speculative, 3 + kept, Fixture::rows - 3 - kept);
-    require(!std::memcmp(full.memory.contents(), speculative.memory.contents(), DeltaProduct::stateBytes),
+    require(!std::memcmp(full.memory.contents(), speculative.memory.contents(), NemoDelta::stateBytes),
             "rejected proposals changed the next recurrent state");
     require(std::equal(reference.begin(), reference.end(), output), "rejected proposals changed the next output");
   }
@@ -189,26 +189,26 @@ void verify(Fixture &f) {
     copyField(b.gate, GDP_OUTPUT, GDP_PACKED_GATE_OFFSET);
     copyField(b.strength, GDP_HEADS * GDP_STEPS, GDP_PACKED_BETA_OFFSET);
     copyField(b.decay, GDP_HEADS, GDP_PACKED_DECAY_OFFSET);
-    DeltaProductBuffers pb = b;
+    NemoDeltaBuffers pb = b;
     pb.packed = packedBuf;
     pb.output = sharedBuffer(f.backend, GDP_OUTPUT * Fixture::rows * 2);
     CommandGraph pg;
-    DeltaProduct::add(pg, w, packedState, pb, Fixture::rows);
+    NemoDelta::add(pg, w, packedState, pb, Fixture::rows);
     static_cast<void>(f.backend.submitCommandAsync(pg.dispatches()).wait());
     const auto *pOut = static_cast<const uint16_t *>(pb.output.contents());
     require(std::equal(reference.begin(), reference.end(), pOut), "packed GDP projection changed output");
-    require(!std::memcmp(full.memory.contents(), packedState.memory.contents(), DeltaProduct::stateBytes),
+    require(!std::memcmp(full.memory.contents(), packedState.memory.contents(), NemoDelta::stateBytes),
             "packed GDP projection changed state");
 
-    // Verify fused short-batch packed path (delta_conv_carry_qkv + delta_product_gate)
+    // Verify fused short-batch packed path (delta_conv_carry_qkv + nemo_delta_gate)
     // across chunking and speculative capture/commit.
-    auto runPacked = [&](DeltaProductState &st, uint32_t offset, uint32_t count, bool cap = false) {
-      DeltaProductBuffers sub = pb;
+    auto runPacked = [&](NemoDeltaState &st, uint32_t offset, uint32_t count, bool cap = false) {
+      NemoDeltaBuffers sub = pb;
       sub.packed = f.backend.view(packedBuf, uint64_t{offset} * GDP_PACKED_WIDTH * 2,
                                   uint64_t{count} * GDP_PACKED_WIDTH * 2);
       sub.output = f.backend.view(pb.output, uint64_t{offset} * GDP_OUTPUT * 2, uint64_t{count} * GDP_OUTPUT * 2);
       CommandGraph g;
-      DeltaProduct::add(g, w, st, sub, count, cap);
+      NemoDelta::add(g, w, st, sub, count, cap);
       static_cast<void>(f.backend.submitCommandAsync(g.dispatches()).wait());
     };
     auto packedSplit = f.initial();
@@ -217,72 +217,72 @@ void verify(Fixture &f) {
     runPacked(packedSplit, 4, 1);
     runPacked(packedSplit, 5, 4);
     require(std::equal(reference.begin(), reference.end(), pOut), "fused packed short-batch changed output");
-    require(!std::memcmp(full.memory.contents(), packedSplit.memory.contents(), DeltaProduct::stateBytes),
+    require(!std::memcmp(full.memory.contents(), packedSplit.memory.contents(), NemoDelta::stateBytes),
             "fused packed short-batch changed state");
     for (uint32_t kept = 1; kept <= 4; ++kept) {
       auto ps = f.initial(4);
       std::memset(pb.output.contents(), 0, pb.output.sizeBytes());
       runPacked(ps, 0, 3);
       runPacked(ps, 3, 4, true);
-      DeltaProduct::commit(ps, kept);
+      NemoDelta::commit(ps, kept);
       runPacked(ps, 3 + kept, Fixture::rows - 3 - kept);
-      require(!std::memcmp(full.memory.contents(), ps.memory.contents(), DeltaProduct::stateBytes),
+      require(!std::memcmp(full.memory.contents(), ps.memory.contents(), NemoDelta::stateBytes),
               "fused packed rollback changed state");
       require(std::equal(reference.begin(), reference.end(), pOut), "fused packed rollback changed output");
     }
 
     // Verify batched multi-lane packed GDP (3 ragged lanes of 1, 4, 4 rows with
-    // mixed capture and non-zero read slot) matches single-lane DeltaProduct::add bit-exact.
+    // mixed capture and non-zero read slot) matches single-lane NemoDelta::add bit-exact.
     {
       constexpr uint32_t laneRows[3] = {1u, 4u, 4u};
       constexpr bool laneCap[3] = {false, true, false};
-      std::array<DeltaProductState, 3> refStates = {f.initial(4), f.initial(4), f.initial(4)};
-      std::array<DeltaProductState, 3> batchStates = {f.initial(4), f.initial(4), f.initial(4)};
+      std::array<NemoDeltaState, 3> refStates = {f.initial(4), f.initial(4), f.initial(4)};
+      std::array<NemoDeltaState, 3> batchStates = {f.initial(4), f.initial(4), f.initial(4)};
       // Seed lane 1 and lane 2 with prior state (and non-zero read slot on lane 2).
       runPacked(refStates[1], 0, 2);
       runPacked(batchStates[1], 0, 2);
       runPacked(refStates[2], 0, 3, true);
       runPacked(batchStates[2], 0, 3, true);
-      DeltaProduct::commit(refStates[2], 2);
-      DeltaProduct::commit(batchStates[2], 2);
+      NemoDelta::commit(refStates[2], 2);
+      NemoDelta::commit(batchStates[2], 2);
 
       auto refOutBuf = sharedBuffer(f.backend, GDP_OUTPUT * Fixture::rows * 2);
       auto batchOutBuf = sharedBuffer(f.backend, GDP_OUTPUT * Fixture::rows * 2);
       uint32_t off = 0;
       std::array<DeltaBatchLane, 3> bl{};
       for (uint32_t l = 0; l < 3; ++l) {
-        DeltaProductBuffers sub = pb;
+        NemoDeltaBuffers sub = pb;
         sub.packed = f.backend.view(packedBuf, uint64_t{off} * GDP_PACKED_WIDTH * 2,
                                     uint64_t{laneRows[l]} * GDP_PACKED_WIDTH * 2);
         sub.output = f.backend.view(refOutBuf, uint64_t{off} * GDP_OUTPUT * 2, uint64_t{laneRows[l]} * GDP_OUTPUT * 2);
         CommandGraph rg;
-        DeltaProduct::add(rg, w, refStates[l], sub, laneRows[l], laneCap[l]);
+        NemoDelta::add(rg, w, refStates[l], sub, laneRows[l], laneCap[l]);
         static_cast<void>(f.backend.submitCommandAsync(rg.dispatches()).wait());
         bl[l] = {&batchStates[l], off, laneRows[l], laneCap[l]};
         off += laneRows[l];
       }
-      DeltaProductBuffers bb = pb;
+      NemoDeltaBuffers bb = pb;
       bb.output = batchOutBuf;
       CommandGraph bg;
-      DeltaProduct::addBatch(bg, w, bl, bb, Fixture::rows);
+      NemoDelta::addBatch(bg, w, bl, bb, Fixture::rows);
       static_cast<void>(f.backend.submitCommandAsync(bg.dispatches()).wait());
       require(!std::memcmp(refOutBuf.contents(), batchOutBuf.contents(), refOutBuf.sizeBytes()),
               "batched multi-lane GDP output mismatch");
       for (uint32_t l = 0; l < 3; ++l) {
         const uint32_t slots = laneCap[l] ? laneRows[l] : 1u;
         require(!std::memcmp(refStates[l].memory.contents(), batchStates[l].memory.contents(),
-                             slots * DeltaProduct::stateBytes),
+                             slots * NemoDelta::stateBytes),
                 "batched multi-lane GDP state memory mismatch");
         for (uint32_t j = 0; j < 3; ++j)
           require(!std::memcmp(refStates[l].history[j].contents(), batchStates[l].history[j].contents(),
-                               slots * DeltaProduct::widths[j] * (GDP_TAPS - 1) * 2),
+                               slots * NemoDelta::widths[j] * (GDP_TAPS - 1) * 2),
                   "batched multi-lane GDP carry history mismatch");
       }
     }
   }
 
   CommandGraph refused;
-  rejects([&] { DeltaProduct::add(refused, w, split, b, Fixture::rows + 1); }, "delta projection buffer",
+  rejects([&] { NemoDelta::add(refused, w, split, b, Fixture::rows + 1); }, "delta projection buffer",
           "short projection accepted");
   require(refused.empty(), "invalid inputs left work in the graph");
 }
@@ -291,7 +291,7 @@ void verify(Fixture &f) {
 
 int main(int argc, char **argv) {
   try {
-    if (argc != 2) throw std::invalid_argument("usage: delta-product METALLIB");
+    if (argc != 2) throw std::invalid_argument("usage: nemo-delta METALLIB");
     MetalBackend backend(argv[1]);
     Fixture f(backend);
     verify(f);

@@ -246,7 +246,7 @@ ENGINE_CPP_SOURCES := \
 	runtime/ops/AneFfnMeasurement.cpp \
 	runtime/ops/Apple7Selection.cpp \
 	runtime/ops/DenseAttention.cpp \
-	runtime/ops/DeltaProduct.cpp \
+	runtime/ops/NemoDelta.cpp \
 	runtime/ops/DenseLinear.cpp \
 	runtime/ops/DraftAttention.cpp \
 	runtime/ops/DraftSelector.cpp \
@@ -377,7 +377,7 @@ ENGINE_MM_SOURCES := \
 	runtime/ane/Handoff.mm \
 	runtime/ane/Program.mm \
 	runtime/model/SplitWire.mm \
-	runtime/model/NemoChonk.mm \
+	runtime/model/NemoResident.mm \
 	runtime/model/SafetensorsCheckpoint.mm \
 	runtime/model/ModelDescriptor.mm \
 	runtime/engine/ThermalState.mm \

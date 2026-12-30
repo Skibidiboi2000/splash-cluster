@@ -1,7 +1,7 @@
 #pragma once
 
 #include "model/Model.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 #include "model/WeightMemory.hpp"
 
 #include <mutex>

@@ -8,7 +8,7 @@
 #include "TestChecks.hpp"
 #include "metal/CommandGraph.hpp"
 #include "metal/MetalBackend.hpp"
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 #include "model/NemoStage.hpp"
 #include "model/ShareLink.hpp"
 #include "ops/RowCopy.hpp"

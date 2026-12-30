@@ -1,4 +1,4 @@
-#include "model/NemoChonk.hpp"
+#include "model/NemoResident.hpp"
 
 #include "AwakeClock.hpp"
 #include "StderrLine.hpp"
@@ -50,7 +50,7 @@ constexpr std::string_view kLayers = "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EM
 
 struct Delta final {
   TextMatrix input, output;
-  ops::DeltaProductWeights weights;
+  ops::NemoDeltaWeights weights;
 };
 
 struct Mixer final {
@@ -339,7 +339,7 @@ private:
     Delta result;
     std::array<const SourceTensor *, 6> parts{};
     for (uint32_t j = 0; j < 3; ++j) {
-      const auto width = ops::DeltaProduct::widths[j];
+      const auto width = ops::NemoDelta::widths[j];
       const char key = "qkv"[j];
       parts[j] = &require(p + "w" + key + ".weight", {width, WIDE_WIDTH}, "BF16");
       result.weights.convolution[j] = tensor(p + key + "_conv1d.weight", {width, GDP_TAPS});
@@ -1191,9 +1191,9 @@ private:
 
   Delta delta(const GgufFile &file, const std::string &p) {
     Delta result;
-    const auto &tq = requireTrunk(file, p + "attn_q.weight", {WIDE_WIDTH, ops::DeltaProduct::widths[0]});
-    const auto &tk = requireTrunk(file, p + "attn_k.weight", {WIDE_WIDTH, ops::DeltaProduct::widths[1]});
-    const auto &tv = requireTrunk(file, p + "attn_v.weight", {WIDE_WIDTH, ops::DeltaProduct::widths[2]});
+    const auto &tq = requireTrunk(file, p + "attn_q.weight", {WIDE_WIDTH, ops::NemoDelta::widths[0]});
+    const auto &tk = requireTrunk(file, p + "attn_k.weight", {WIDE_WIDTH, ops::NemoDelta::widths[1]});
+    const auto &tv = requireTrunk(file, p + "attn_v.weight", {WIDE_WIDTH, ops::NemoDelta::widths[2]});
     const auto &tg = requireTrunk(file, p + "attn_gate.weight", {WIDE_WIDTH, GDP_OUTPUT});
     const auto &tb =
         requireTrunk(file, p + "ssm_beta.weight", {WIDE_WIDTH, GDP_HEADS * GDP_STEPS});
@@ -1201,9 +1201,9 @@ private:
     const bool anyQ8 = loadsAsQ8(tq.type) || loadsAsQ8(tk.type) || loadsAsQ8(tv.type) ||
                        loadsAsQ8(tg.type) || loadsAsQ8(tb.type) || loadsAsQ8(ta.type);
     std::vector<MatrixPart> parts{
-        {tq, ops::DeltaProduct::widths[0], 0u},
-        {tk, ops::DeltaProduct::widths[1], GDP_KEY},
-        {tv, ops::DeltaProduct::widths[2], GDP_VALUE},
+        {tq, ops::NemoDelta::widths[0], 0u},
+        {tk, ops::NemoDelta::widths[1], GDP_KEY},
+        {tv, ops::NemoDelta::widths[2], GDP_VALUE},
         {tg, GDP_OUTPUT, 0u},
         {tb, GDP_HEADS * GDP_STEPS, 1u},
         {ta, GDP_HEADS, 0u},
@@ -1220,7 +1220,7 @@ private:
                       GDP_PACKED_WIDTH, WIDE_WIDTH};
     }
 
-    constexpr uint32_t convTotal = ops::DeltaProduct::widths[0] + ops::DeltaProduct::widths[1] + ops::DeltaProduct::widths[2];
+    constexpr uint32_t convTotal = ops::NemoDelta::widths[0] + ops::NemoDelta::widths[1] + ops::NemoDelta::widths[2];
     const auto &tc = requireTensor(file, p + "ssm_conv1d.weight", {GDP_TAPS, convTotal}, {ggml::kF32, ggml::kBF16});
     const uint64_t convBytes = uint64_t{convTotal} * GDP_TAPS * 2u;
     countFixed(convBytes);
@@ -1232,9 +1232,9 @@ private:
             std::vector<uint16_t> bf(uint64_t{convTotal} * GDP_TAPS);
             convertRawToBf16(tc.type, raw.data(), bf.data(), convTotal, GDP_TAPS);
             constexpr uint64_t rowB = GDP_TAPS * 2u;
-            const uint32_t w0 = ops::DeltaProduct::widths[0];
-            const uint32_t w1 = ops::DeltaProduct::widths[1];
-            const uint32_t w2 = ops::DeltaProduct::widths[2];
+            const uint32_t w0 = ops::NemoDelta::widths[0];
+            const uint32_t w1 = ops::NemoDelta::widths[1];
+            const uint32_t w2 = ops::NemoDelta::widths[2];
             std::memcpy(dst.data(), bf.data(), uint64_t{w0} * rowB);
             permuteGdpRows(reinterpret_cast<const uint8_t *>(bf.data() + uint64_t{w0} * GDP_TAPS),
                            dst.data() + uint64_t{w0} * rowB, GDP_KEY, rowB);
@@ -1244,7 +1244,7 @@ private:
           });
       uint64_t off = 0;
       for (uint32_t j = 0; j < 3u; ++j) {
-        const uint64_t len = uint64_t{ops::DeltaProduct::widths[j]} * GDP_TAPS * 2u;
+        const uint64_t len = uint64_t{ops::NemoDelta::widths[j]} * GDP_TAPS * 2u;
         result.weights.convolution[j] = backend_->view(convBuf, off, len);
         off += len;
       }
@@ -1593,8 +1593,8 @@ constexpr uint64_t kLayerPageBytes =
 
 // A mixer's state after one row.
 constexpr uint64_t deltaStateBytes() {
-  uint64_t bytes = ops::DeltaProduct::stateBytes;
-  for (const uint32_t width : ops::DeltaProduct::widths) bytes += uint64_t{GDP_TAPS - 1} * width * 2;
+  uint64_t bytes = ops::NemoDelta::stateBytes;
+  for (const uint32_t width : ops::NemoDelta::widths) bytes += uint64_t{GDP_TAPS - 1} * width * 2;
   return bytes;
 }
 
@@ -1742,7 +1742,7 @@ struct NemoChonk::Impl final {
     uint32_t lastStartPos = 0;
     bool usedGpuArgmax = false, hasLogits = false, hasFiltered = false;
     bool prevReadoutOnGpu = false;
-    std::vector<ops::DeltaProductState> states;
+    std::vector<ops::NemoDeltaState> states;
     std::vector<ImageRow> images;
     std::deque<StagedImage> stagedImages;
     MetalBuffer pages;
@@ -1924,8 +1924,8 @@ struct NemoChonk::Impl final {
         if (std::holds_alternative<Delta>(layer.mixer->attention)) {
           auto &s = lane.states.emplace_back();
           for (uint32_t j = 0; j < 3; ++j)
-            s.history[j] = shared(backend, verifyRows * (GDP_TAPS - 1) * ops::DeltaProduct::widths[j] * 2, "delta carry");
-          s.memory = shared(backend, verifyRows * ops::DeltaProduct::stateBytes, "delta memory");
+            s.history[j] = shared(backend, verifyRows * (GDP_TAPS - 1) * ops::NemoDelta::widths[j] * 2, "delta carry");
+          s.memory = shared(backend, verifyRows * ops::NemoDelta::stateBytes, "delta memory");
         }
       }
       resetLane(l);
@@ -2137,13 +2137,13 @@ struct NemoChonk::Impl final {
     text.packProxyRows(graph, weights.output, proxyHead, proxyPackPairs, count, false, 0u);
   }
 
-  ops::DeltaProductBuffers sliceDelta(uint32_t rowOffset, uint32_t rows) const {
-    ops::DeltaProductBuffers b;
+  ops::NemoDeltaBuffers sliceDelta(uint32_t rowOffset, uint32_t rows) const {
+    ops::NemoDeltaBuffers b;
     b.packed = backend.view(text.delta.packed, uint64_t{rowOffset} * GDP_PACKED_WIDTH * 2,
                             uint64_t{rows} * GDP_PACKED_WIDTH * 2);
     for (uint32_t j = 0; j < 3; ++j)
-      b.convolved[j] = backend.view(text.delta.convolved[j], uint64_t{rowOffset} * ops::DeltaProduct::widths[j] * 4,
-                                    uint64_t{rows} * ops::DeltaProduct::widths[j] * 4);
+      b.convolved[j] = backend.view(text.delta.convolved[j], uint64_t{rowOffset} * ops::NemoDelta::widths[j] * 4,
+                                    uint64_t{rows} * ops::NemoDelta::widths[j] * 4);
     b.recurrent = backend.view(text.delta.recurrent, uint64_t{rowOffset} * GDP_OUTPUT * 4, uint64_t{rows} * GDP_OUTPUT * 4);
     b.output = backend.view(text.delta.output, uint64_t{rowOffset} * GDP_OUTPUT * 2, uint64_t{rows} * GDP_OUTPUT * 2);
     return b;
@@ -2321,17 +2321,17 @@ struct NemoChonk::Impl final {
     }
     if (sampleFfn && capacity >= 9u) text.dense(graph, sampleFfn->up, sampleFfn->down, 9u);
 
-    // DeltaProduct single-lane (decode + prefill) and batched multi-lane kernels.
+    // NemoDelta single-lane (decode + prefill) and batched multi-lane kernels.
     if (sampleDelta && !lanes[0].states.empty()) {
-      ops::DeltaProduct::add(graph, sampleDelta->weights, lanes[0].states[0], sliceDelta(0, 1u), 1u, false);
+      ops::NemoDelta::add(graph, sampleDelta->weights, lanes[0].states[0], sliceDelta(0, 1u), 1u, false);
       if (capacity >= 17u)
-        ops::DeltaProduct::add(graph, sampleDelta->weights, lanes[0].states[0], sliceDelta(0, 17u), 17u, false);
+        ops::NemoDelta::add(graph, sampleDelta->weights, lanes[0].states[0], sliceDelta(0, 17u), 17u, false);
       if (numLanes > 1u && capacity >= 2u) {
         std::array<ops::DeltaBatchLane, 2> deltaLanes{
             ops::DeltaBatchLane{&lanes[0].states[0], 0u, 1u, false},
             ops::DeltaBatchLane{&lanes[1].states[0], 1u, 1u, false},
         };
-        ops::DeltaProduct::addBatch(graph, sampleDelta->weights, deltaLanes, sliceDelta(0, 2u), 2u);
+        ops::NemoDelta::addBatch(graph, sampleDelta->weights, deltaLanes, sliceDelta(0, 2u), 2u);
       }
     }
 
@@ -2709,13 +2709,13 @@ struct NemoChonk::Impl final {
                 auto &L = lanes[chunk.parts[i].lane];
                 deltaLanes[i] = {&L.states.at(layerStateIndex), chunk.parts[i].rowOffset, chunk.parts[i].rows, false};
               }
-              ops::DeltaProduct::addBatch(graph, d->weights, {deltaLanes.data(), chunk.parts.size()},
+              ops::NemoDelta::addBatch(graph, d->weights, {deltaLanes.data(), chunk.parts.size()},
                                           sliceDelta(0, chunk.rows), chunk.rows);
             } else {
               for (const auto &part : chunk.parts) {
                 auto &L = lanes[part.lane];
                 const auto laneDelta = sliceDelta(part.rowOffset, part.rows);
-                ops::DeltaProduct::add(graph, d->weights, L.states.at(layerStateIndex), laneDelta, part.rows, false);
+                ops::NemoDelta::add(graph, d->weights, L.states.at(layerStateIndex), laneDelta, part.rows, false);
               }
             }
             text.project(graph, d->output, text.delta.output, text.update, chunk.rows);
@@ -3058,13 +3058,13 @@ struct NemoChonk::Impl final {
             auto &L = lanes[ids[i]];
             deltaLanes[i] = {&L.states.at(stateIndex), L.batchRowOffset, L.batchRows, L.pending != 0};
           }
-          ops::DeltaProduct::addBatch(graph, d->weights, {deltaLanes.data(), ids.size()},
+          ops::NemoDelta::addBatch(graph, d->weights, {deltaLanes.data(), ids.size()},
                                       sliceDelta(0, totalRows), totalRows);
         } else {
           for (const uint32_t id : ids) {
             auto &L = lanes[id];
             const auto laneDelta = sliceDelta(L.batchRowOffset, L.batchRows);
-            ops::DeltaProduct::add(graph, d->weights, L.states.at(stateIndex), laneDelta, L.batchRows, L.pending != 0);
+            ops::NemoDelta::add(graph, d->weights, L.states.at(stateIndex), laneDelta, L.batchRows, L.pending != 0);
           }
         }
         ++stateIndex;
@@ -3677,7 +3677,7 @@ void NemoChonk::commit(uint32_t acceptedProposals, uint32_t laneIndex, bool copy
   auto &L = impl_->laneAt(laneIndex);
   if (!L.pending || acceptedProposals > L.pending) throw std::invalid_argument("invalid verified prefix");
   if (impl_->stage) impl_->stage->commit(laneIndex, acceptedProposals + 1);
-  for (auto &state : L.states) ops::DeltaProduct::commit(state, acceptedProposals + 1);
+  for (auto &state : L.states) ops::NemoDelta::commit(state, acceptedProposals + 1);
   L.used -= L.pending - acceptedProposals;
   const auto *srcReadout = static_cast<const uint8_t *>(impl_->batchReadout.contents()) +
                            uint64_t{L.batchRowOffset + acceptedProposals} * Impl::rowBytes;
@@ -3730,12 +3730,12 @@ std::shared_ptr<const NemoStageLink::State> NemoChonk::captureState(uint32_t lan
   for (const auto &s : L.states) {
     const size_t slot = rows ? rows - 1 : s.slot;
     for (uint32_t j = 0; j < 3; ++j) {
-      const size_t bytes = size_t{GDP_TAPS - 1} * ops::DeltaProduct::widths[j] * 2;
+      const size_t bytes = size_t{GDP_TAPS - 1} * ops::NemoDelta::widths[j] * 2;
       const auto *src = static_cast<const uint8_t *>(s.history[j].contents()) + slot * bytes;
       std::memcpy(dst.data() + off, src, bytes);
       off += bytes;
     }
-    const size_t memBytes = ops::DeltaProduct::stateBytes;
+    const size_t memBytes = ops::NemoDelta::stateBytes;
     const auto *src = static_cast<const uint8_t *>(s.memory.contents()) + slot * memBytes;
     std::memcpy(dst.data() + off, src, memBytes);
     off += memBytes;
@@ -3760,11 +3760,11 @@ void NemoChonk::restoreState(uint32_t laneIndex, uint32_t boundary, std::span<co
   size_t off = 0;
   for (auto &s : L.states) {
     for (uint32_t j = 0; j < 3; ++j) {
-      const size_t bytes = size_t{GDP_TAPS - 1} * ops::DeltaProduct::widths[j] * 2;
+      const size_t bytes = size_t{GDP_TAPS - 1} * ops::NemoDelta::widths[j] * 2;
       std::memcpy(s.history[j].contents(), src.data() + off, bytes);
       off += bytes;
     }
-    const size_t memBytes = ops::DeltaProduct::stateBytes;
+    const size_t memBytes = ops::NemoDelta::stateBytes;
     std::memcpy(s.memory.contents(), src.data() + off, memBytes);
     off += memBytes;
     s.slot = 0;
@@ -3857,7 +3857,7 @@ std::span<const uint8_t> NemoChonk::stageReadouts(uint32_t rows, uint32_t back) 
 void NemoChonk::commitStage(uint32_t lane, uint32_t rows) {
   auto &L = impl_->laneAt(lane);
   if (!L.pending || !rows || rows > L.batchRows) throw std::invalid_argument("invalid verified prefix");
-  for (auto &state : L.states) ops::DeltaProduct::commit(state, rows);
+  for (auto &state : L.states) ops::NemoDelta::commit(state, rows);
   L.used -= L.batchRows - rows;
   L.pending = 0;
 }

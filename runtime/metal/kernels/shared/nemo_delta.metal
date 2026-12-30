@@ -1,4 +1,4 @@
-#include "metal/abi/DeltaProduct.h"
+#include "metal/abi/NemoDelta.h"
 
 using namespace metal;
 
@@ -243,7 +243,7 @@ kernel void delta_carry_qkv(device const bfloat *packed [[buffer(0)]],
   }
 }
 
-// Threadgroup-staged Gated DeltaProduct recurrence: each 128-thread group owns
+// Threadgroup-staged Gated NemoDelta recurrence: each 128-thread group owns
 // 16 value rows of one head (8 lanes x 16 keys = 128 per value row, 3 shuffles
 // per dot product). Blocks of 4 tokens keep threadgroup memory at 8.8 KiB so
 // 3 threadgroups run concurrently per core.
@@ -258,7 +258,7 @@ struct DeltaStage {
   float beta[kDeltaBlock * GDP_STEPS];
 };
 
-kernel void delta_product(device const float4 *query [[buffer(0)]],
+kernel void nemo_delta(device const float4 *query [[buffer(0)]],
                           device const float4 *key [[buffer(1)]],
                           device const float *value [[buffer(2)]],
                           device const bfloat *strength [[buffer(3)]],
@@ -391,7 +391,7 @@ kernel void delta_gate(device const float *rows [[buffer(0)]],
   out[tid] = bfloat(value * inverse * float(norm[col]));
 }
 
-// Fused Gated DeltaProduct recurrence + SiLU gate + per-head RMSNorm + BF16
+// Fused Gated NemoDelta recurrence + SiLU gate + per-head RMSNorm + BF16
 // output write (1 threadgroup of 256 threads per head: 64 value rows x 4 key
 // lanes, 8 float4s = 32 state floats per thread). Eliminates the intermediate
 // fp32 recurrent DRAM buffer and the separate delta_gate dispatch.
@@ -404,7 +404,7 @@ struct DeltaFusedStage {
   float norm_partial[8];
 };
 
-kernel void delta_product_gate(device const float4 *query [[buffer(0)]],
+kernel void nemo_delta_gate(device const float4 *query [[buffer(0)]],
                                device const float4 *key [[buffer(1)]],
                                device const float *value [[buffer(2)]],
                                device const bfloat *strength [[buffer(3)]],
@@ -609,7 +609,7 @@ kernel void delta_conv_carry_qkv_batch(device const bfloat *packed [[buffer(0)]]
 
 // Batched multi-lane fused GDP recurrence + SiLU gate + RMSNorm across all
 // active lanes (grid = {GDP_HEADS, activeLanes, 1}) — fills all 40 cores.
-kernel void delta_product_gate_batch(device const float4 *query [[buffer(0)]],
+kernel void nemo_delta_gate_batch(device const float4 *query [[buffer(0)]],
                                      device const float4 *key [[buffer(1)]],
                                      device const float *value [[buffer(2)]],
                                      device const bfloat *packed [[buffer(3)]],

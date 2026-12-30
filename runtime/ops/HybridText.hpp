@@ -3,7 +3,7 @@
 #include "metal/CommandGraph.hpp"
 #include "metal/abi/LatentExperts.h"
 #include "metal/abi/QuantFormat.h"
-#include "ops/DeltaProduct.hpp"
+#include "ops/NemoDelta.hpp"
 #include "ops/DenseLinear.hpp"
 #include "ops/HostExperts.hpp"
 #include "ops/Linear.hpp"
@@ -218,7 +218,7 @@ public:
   metal::MetalBuffer prediction;
 
   metal::MetalBuffer streams, input, shortcut, update, pages;
-  DeltaProductBuffers delta;
+  NemoDeltaBuffers delta;
 
 private:
   void projectPlanes(metal::CommandGraph &graph, const Projection &projection, const metal::MetalBuffer &input,

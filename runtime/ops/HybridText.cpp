@@ -77,7 +77,7 @@ HybridText::HybridText(metal::MetalBackend &backend, uint32_t rows, uint32_t con
   expertHidden_ = bytes((uint64_t{rows} * LATENT_ROUTES + 64) * LATENT_HIDDEN * 2);
   // Reuse the expert hidden rows for temporary delta buffers. Keep the
   // extra 64 zero rows beyond the end intact for the tiled projections.
-  constexpr auto widths = DeltaProduct::widths;
+  constexpr auto widths = NemoDelta::widths;
   static_assert((widths[0] + widths[1] + widths[2] + GDP_OUTPUT) * 2 <= LATENT_ROUTES * LATENT_HIDDEN);
   uint64_t offset = 0;
   for (uint32_t i = 0; i < widths.size(); ++i) {

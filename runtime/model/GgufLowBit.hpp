@@ -4,7 +4,7 @@
 #include <optional>
 
 // The 256-element ggml blocks of the GSQ-RCO GGUFs on the CPU, for a loader
-// that writes its images there (model/NemoChonk.mm): their fp32 values and
+// that writes its images there (model/NemoResident.mm): their fp32 values and
 // their planes (metal/abi/QuantFormat.h), and Q8_0's planes beside them.
 namespace splash::model::gguf {
 
