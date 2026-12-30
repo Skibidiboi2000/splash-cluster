@@ -948,6 +948,19 @@ class OutputReader:
         elif self.state == "opened" and self.reasoning and cut:
             self._not_a_call(events)
         self._read(events)
+        if cut and self.state == "object":
+            text = "".join(self.argument_fragments) + self.pending
+            stripped = text.lstrip()
+            try:
+                _, end = json.JSONDecoder().raw_decode(stripped)
+                complete = _arguments_object(stripped[:end])
+            except (ValueError, RecursionError):
+                complete = False
+            if complete:
+                self.argument_fragments.append(self.pending)
+                self.pending = ""
+                self._end_object(events)
+                self._read(events)
         while self.in_call and not cut:
             self._end_in_call(events)
             self._read(events)

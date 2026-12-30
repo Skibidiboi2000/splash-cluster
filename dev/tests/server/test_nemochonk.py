@@ -305,6 +305,16 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual([kind for kind, _ in put(reader, call)], ["tool", "tool"])
         self.assertEqual(self.read(call[:-1], 1, incomplete=True), ("", "", []))
 
+    def test_a_complete_object_call_survives_a_length_cut(self):
+        text = "So.[TOOL_CALLS]time[ARGS]{}\n\nDone."
+        for size in (1, len(text)):
+            for streaming in (False, True):
+                with self.subTest(size=size, streaming=streaming):
+                    self.assertEqual(
+                        self.read(text, size, incomplete=True, streaming=streaming),
+                        ("", "So.\n\nDone.", [("time", "{}")]),
+                    )
+
     def test_calls_differ_in_nine_letters_of_their_ids(self):
         reader = Reader(tool_policy(SCHEMAS), "0abcde", chat_format=NEMOCHONK)
         put(reader, "[TOOL_CALLS]time[ARGS]{}" * 11)
