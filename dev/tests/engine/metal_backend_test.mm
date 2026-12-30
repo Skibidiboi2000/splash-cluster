@@ -2083,8 +2083,8 @@ TEST(MalformedEventStepsRefused) {
             "a command of as many command buffers as its queue holds did not finish");
     (void)submitted.get();
     id<MTLSharedEvent> native = (__bridge id<MTLSharedEvent>)event.nativeHandle();
-    require(*value == 2 && native.signaledValue == 511,
-            "a command of 511 signals did not run");
+    require(*value == 2 && native.signaledValue == most - 1,
+            "a command of as many signals as fit did not run");
 }
 
 // A command split into command buffers by breaks (CommandGraph::split), as
@@ -4134,99 +4134,6 @@ TEST(ACommandOutOfMemoryIsClassed) {
                 !MetalBackendError("Metal command 1 failed").outOfMemory(),
             "a backend error did not keep whether its command ran out of GPU memory");
     std::cout << "PASS a command out of GPU memory is classed\n";
-}
-
-// The test library every test loads: main's first argument.
-std::string metallib;
-
-// Tests of what the backend does, its threads' interplay among it, which
-// test-sanitizers-metal also runs under ThreadSanitizer.
-std::span<const splash::test::TestCase> behaviourTests() {
-    static constexpr splash::test::TestCase kTests[] = {
-        {"testACommandOutOfMemoryIsClassed", [] { testACommandOutOfMemoryIsClassed(); }},
-        {"completionDoesNotWaitForMemoryTelemetry", [] { completionDoesNotWaitForMemoryTelemetry(metallib); }},
-        {"terminalCommandRecovers", [] { terminalCommandRecovers(metallib, false); }},
-        {"terminalCommandRecoversFailedAtCommit", [] { terminalCommandRecovers(metallib, false, true); }},
-        {"terminalCommandRecoversFailed", [] { terminalCommandRecovers(metallib, true); }},
-        {"pendingCommandStillTimesOut", [] { pendingCommandStillTimesOut(metallib); }},
-        {"synchronousWaitObeysTheWatchdog", [] { synchronousWaitObeysTheWatchdog(metallib); }},
-        {"abandonedTicketReturnsAfterTheWatchdog", [] { abandonedTicketReturnsAfterTheWatchdog(metallib); }},
-        {"stopRefusesSubmission", [] { stopRefusesSubmission(metallib); }},
-        {"shutdownInterruptsACommandWait", [] { shutdownInterruptsACommandWait(metallib); }},
-        {"shutdownInterruptsATailWait", [] { shutdownInterruptsATailWait(metallib); }},
-        {"shutdownLeavesTicketTeardownToTheCommand", [] { shutdownLeavesTicketTeardownToTheCommand(metallib); }},
-        {"shutdownSparesACommandThatCompletes", [] { shutdownSparesACommandThatCompletes(metallib); }},
-        {"dispatchProfilingCoversEveryCommand", [] { dispatchProfilingCoversEveryCommand(metallib); }},
-        {"commandBreaksSplitBuffers", [] { commandBreaksSplitBuffers(metallib); }},
-        {"breakAfterAHostStepWaitsForIt", [] { breakAfterAHostStepWaitsForIt(metallib); }},
-        {"retainsReorderedViews", [] { retainsReorderedViews(metallib); }},
-        {"preparedPipelinesCompileAhead", [] { preparedPipelinesCompileAhead(metallib); }},
-        {"functionConstantsSpecializePipelines", [] { functionConstantsSpecializePipelines(metallib); }},
-        {"pipelinesSetEveryFunctionConstant", [] { pipelinesSetEveryFunctionConstant(metallib); }},
-        {"pipelinesCreatedTogether", [] { pipelinesCreatedTogether(metallib); }},
-        {"buffersStayResident", [] { buffersStayResident(metallib); }},
-        {"infiniteKeepAliveHoldsResidency", [] { infiniteKeepAliveHoldsResidency(metallib); }},
-        {"releasedMemory", [] { releasedMemory(metallib); }},
-        {"reservedMemory", [] { reservedMemory(metallib); }},
-        {"wrappedMemory", [] { wrappedMemory(metallib); }},
-        {"destroyedBufferLeavesTheDeviceCount", [] { destroyedBufferLeavesTheDeviceCount(metallib); }},
-        {"sharedEventNotifies", [] { sharedEventNotifies(metallib); }},
-        {"eventSteps", [] { eventSteps(metallib); }},
-        {"eventPairsRunInOrder", [] { eventPairsRunInOrder(metallib); }},
-        {"malformedEventStepsRefused", [] { malformedEventStepsRefused(metallib); }},
-        {"failedBufferStillSignals", [] { failedBufferStillSignals(metallib); }},
-        {"firstCommandWithAnAwakeHostStep", [] { (void)firstCommandWithAnAwakeHostStep(metallib); }},
-        {"hostSteps", [] { (void)hostSteps(metallib); }},
-        {"hostStepSpinFallsBack", [] { hostStepSpinFallsBack(metallib); }},
-        {"hostStepSpinEndedEarlyDecidesNothing", [] { hostStepSpinEndedEarlyDecidesNothing(metallib); }},
-        {"pipelinesCreatedWhileServingAreCounted", [] { pipelinesCreatedWhileServingAreCounted(metallib); }},
-        {"hostStepCheckSpinsOutlastTheirRelease", [] { hostStepCheckSpinsOutlastTheirRelease(metallib); }},
-        {"earlyBuffersRunWhileTheRestEncodes", [] { earlyBuffersRunWhileTheRestEncodes(metallib); }},
-        {"commandInTwoParts", [] { commandInTwoParts(metallib); }},
-        {"commandTails", [] { commandTails(metallib); }},
-        {"heldWork", [] { heldWork(metallib); }},
-        {"continuationReadsTheHeldTail", [] { continuationReadsTheHeldTail(metallib); }},
-        {"unbuiltSecondPartLeavesTheFirstAlone", [] { unbuiltSecondPartLeavesTheFirstAlone(metallib); }},
-        {"encodingFailureAfterACommit", [] { encodingFailureAfterACommit(metallib); }},
-        {"tailMetalCannotEncodeIsLeftOut", [] { tailMetalCannotEncodeIsLeftOut(metallib); }},
-        {"throwingHostStepFailsItsCommand", [] { throwingHostStepFailsItsCommand(metallib); }},
-        {"failedCommandRunsNoLaterHostStep", [] { failedCommandRunsNoLaterHostStep(metallib); }},
-        {"hostStepThen", [] { hostStepThen(metallib); }},
-        {"hostStepBesideDispatches", [] { hostStepBesideDispatches(metallib); }},
-        {"cutGraphRunsAsTwoCommands", [] { cutGraphRunsAsTwoCommands(metallib); }},
-        {"snapshotAmongBesideDispatches", [] { snapshotAmongBesideDispatches(metallib); }},
-        {"besideDispatchesUseNoLineTheStepWrites", [] { besideDispatchesUseNoLineTheStepWrites(metallib); }},
-        {"failedBesideBufferSkipsLaterSteps", [] { failedBesideBufferSkipsLaterSteps(metallib); }},
-        {"hostStepAfterALongWait", [] { (void)hostStepAfterALongWait(metallib); }},
-        {"watchdogFollowsHostSteps", [] { watchdogFollowsHostSteps(metallib); }},
-        {"watchdogReportsHostProgress", [] { watchdogReportsHostProgress(metallib); }},
-        {"hostStepOutlastsTheGpuWaitLimit", [] { hostStepOutlastsTheGpuWaitLimit(metallib); }},
-        {"blockedHostStepRunnerStops", [] { (void)blockedHostStepRunnerStops(metallib); }},
-        {"allocationDoesNotRequestResidency", [] { allocationDoesNotRequestResidency(metallib); }},
-        {"heartbeatRequestsWhileCommandsRun", [] { heartbeatRequestsWhileCommandsRun(metallib); }},
-        {"residencyRacesTheHeartbeat", [] { residencyRacesTheHeartbeat(metallib); }},
-        {"residencyEndsWithoutBlits", [] { residencyEndsWithoutBlits(metallib); }},
-        {"residencyReturnsRemovedBuffers", [] { residencyReturnsRemovedBuffers(metallib); }},
-        {"buffersReachedThroughTables", [] { buffersReachedThroughTables(metallib); }},
-        {"addressTables", [] { addressTables(metallib); }},
-        {"tablesBringWhatTheyReach", [] { tablesBringWhatTheyReach(metallib); }},
-        {"encodersDeclareEachUseOnce", [] { encodersDeclareEachUseOnce(metallib); }},
-        {"run", [] { run(metallib); }},
-    };
-    return kTests;
-}
-
-// Tests that bound the host-step runner's times on the wall clock, which
-// ThreadSanitizer's instrumentation of the runner lengthens.
-std::span<const splash::test::TestCase> latencyTests() {
-    static constexpr splash::test::TestCase kTests[] = {
-        {"hostStepsResumePromptly", [] { hostStepsResumePromptly(metallib); }},
-        {"firstCommandSpinsThroughItsAwakeHostStep", [] { firstCommandSpinsThroughItsAwakeHostStep(metallib); }},
-        {"hostStepAfterALongWaitIsTakenUpPromptly", [] { hostStepAfterALongWaitIsTakenUpPromptly(metallib); }},
-        {"blockedHostStepRunnerStopsPromptly", [] { blockedHostStepRunnerStopsPromptly(metallib); }},
-        {"awakeHostStepsBesideLongWorkResumePromptly", [] { awakeHostStepsBesideLongWorkResumePromptly(metallib); }},
-    };
-    return kTests;
 }
 
 }  // namespace

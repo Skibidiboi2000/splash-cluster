@@ -1354,7 +1354,7 @@ TEST(CostLinePastEightLanes) {
 
 // A split's lane takes a wide step where a copied text fills it, not where a draft's chances fall off, nor where fewer
 // rows are left.
-void wideStepPays() {
+TEST(WideStepPays) {
   std::vector<float> copied(15, 0.98F), falling;
   for (float chance = 0.8F; falling.size() < 15; chance *= 0.8F) falling.push_back(chance);
   require(CostLine::widePays(copied), "a copied text's wide step does not pay");

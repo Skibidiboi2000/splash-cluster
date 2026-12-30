@@ -1422,7 +1422,9 @@ def _install(
         # A file linked at two paths downloads once.
         names = set(target.files.values())
         # Until publish pins them, a removal must leave the files this links.
-        links = repo.located(names) | draft.located(draft.files)
+        links = repo.located(names)
+        if draft is not None:
+            links |= draft.located(draft.files)
         links.update(borrowed.values())
         downloading.enter_context(assembly.keeping(selection.models_root, links))
         following = sum(size for size, _ in repo.missing(names))

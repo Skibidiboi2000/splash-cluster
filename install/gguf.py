@@ -1021,23 +1021,24 @@ def muse_glimmer_vision_config(vision):
 
 
 def pixtral_vision_config(vision):
-    """A Pixtral tower's vision_config as Mistral 5's config.json states it."""
-    fields = {
-        "num_hidden_layers": "block_count",
-        "hidden_size": "embedding_length",
-        "num_attention_heads": "attention.head_count",
-        "intermediate_size": "feed_forward_length",
-        "patch_size": "patch_size",
-        "image_size": "image_size",
-    }
+    """Pixtral's vision_config from a clip/pixtral mmproj GGUF header."""
     if vision.require("clip.use_silu", bool) is not True:
-        raise ModelError("unsupported GGUF vision architecture")
+        raise ModelError("unsupported Pixtral GGUF activation")
+    patch = vision.positive("clip.vision.patch_size")
+    image_size = vision.positive("clip.vision.image_size")
+    if image_size % patch:
+        raise ModelError("invalid GGUF vision position grid")
     return {
-        name: vision.positive("clip.vision." + key) for name, key in fields.items()
-    } | {
         "model_type": "pixtral",
-        "hidden_act": "silu",
-        "rope_theta": 10000.0,
+        "num_hidden_layers": vision.positive("clip.vision.block_count"),
+        "hidden_size": vision.positive("clip.vision.embedding_length"),
+        "num_attention_heads": vision.positive("clip.vision.attention.head_count"),
+        "intermediate_size": vision.positive("clip.vision.feed_forward_length"),
+        "projection_dim": vision.positive("clip.vision.projection_dim"),
+        "patch_size": patch,
+        "spatial_merge_size": vision.positive("clip.vision.spatial_merge_size"),
+        "image_size": image_size,
+        "rope_theta": real(vision, "clip.rope.freq_base"),
         "rms_norm_eps": real(vision, "clip.vision.attention.layer_norm_epsilon"),
     }
 
@@ -1073,8 +1074,6 @@ def vision_config(vision):
         return pixtral_vision_config(vision)
     if kind == MUSE_GLIMMER_PROJECTOR:
         return muse_glimmer_vision_config(vision)
-    if kind == PIXTRAL_PROJECTOR:
-        return pixtral_vision_config(vision)
     if kind != QWEN_PROJECTOR or vision.require("clip.use_gelu", bool) is not True:
         raise ModelError("unsupported GGUF vision architecture")
     fields = {

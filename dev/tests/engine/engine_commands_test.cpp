@@ -1681,12 +1681,11 @@ TEST(EarlyOutputReachesTheClientOnce) {
     auto control = std::make_shared<test::OutputControl>();
     h.model.outputControl = control;
     h.engine.submit(h.request(1, std::vector<uint32_t>(100, 7)));
-    h.runUntil([&] { return h.model.outputTickets == 1; }, "the decode did not start");
+    h.runUntil("the decode did not start", [&] { return h.model.outputTickets == 1; });
     const std::vector<uint32_t> early = firstToken ? std::vector<uint32_t>{42, 43, 44}
                                                   : std::vector<uint32_t>{43, 44};
     control->queued.push_back({1, early});
-    h.runUntil([&] { return h.events.emitted == early.size(); },
-               "a cycle's output did not reach the client while the ticket ran");
+    h.runUntil("a cycle's output did not reach the client while the ticket ran", [&] { return h.events.emitted == early.size(); });
     control->committed[1] = firstToken ? std::vector<uint32_t>{42, 43, 44, 45}
                                       : std::vector<uint32_t>{43, 44, 45};
     control->ready = true;
@@ -1703,7 +1702,7 @@ TEST(ASecondRequestAsksTheTicketToEnd) {
   auto control = std::make_shared<test::OutputControl>();
   h.model.outputControl = control;
   h.engine.submit(h.request(1, std::vector<uint32_t>(100, 7)));
-  h.runUntil([&] { return h.model.outputTickets == 1; }, "the decode did not start");
+  h.runUntil("the decode did not start", [&] { return h.model.outputTickets == 1; });
   require(control->finishSoonCalls == 0, "a ticket alone was asked to end");
   h.engine.submit(h.request(2, std::vector<uint32_t>(50, 8)));
   h.advanceTo(h.now() + 1);
@@ -1721,9 +1720,9 @@ TEST(ACancelledRequestGetsNoMoreOutput) {
   auto control = std::make_shared<test::OutputControl>();
   h.model.outputControl = control;
   h.engine.submit(h.request(1, std::vector<uint32_t>(100, 7)));
-  h.runUntil([&] { return h.model.outputTickets == 1; }, "the decode did not start");
+  h.runUntil("the decode did not start", [&] { return h.model.outputTickets == 1; });
   control->queued.push_back({1, {100}});
-  h.runUntil([&] { return h.events.emitted == 1; }, "a cycle's output did not reach the client");
+  h.runUntil("a cycle's output did not reach the client", [&] { return h.events.emitted == 1; });
   h.engine.cancel(1, h.now());
   control->queued.push_back({1, {101}});
   control->committed[1] = {100, 101};
@@ -1743,7 +1742,7 @@ TEST(DecodeCyclesReserveTheirRows) {
     EngineRequest value = h.request(1, std::vector<uint32_t>(100, 7));
     value.maxNewTokens = limit;
     h.engine.submit(std::move(value));
-    h.runUntil([&] { return !h.model.decodePages.empty(); }, "the decode did not run");
+    h.runUntil("the decode did not run", [&] { return !h.model.decodePages.empty(); });
     const uint64_t held = 100, rows = model::ExecutionLimits::targetVerifyRows;
     const uint64_t end = std::max(held + rows, std::min(held + 4 * rows, held + limit + rows - 1));
     require(h.model.decodePages.front() == (end + engine::KvCache::pageTokens - 1) / engine::KvCache::pageTokens,

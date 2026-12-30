@@ -112,7 +112,6 @@ DENSE_LINEAR_SCALED_KERNEL(dense_linear_##tile##_scaled_residual, tile_m,     \
 DENSE_LINEAR_TILE(m64n64s8, 64, 64, 8)
 DENSE_LINEAR_TILE(m64n64s4, 64, 64, 4)
 DENSE_LINEAR_TILE(m64n64s2, 64, 64, 2)
-DENSE_LINEAR_TILE(m64n128s4, 64, 128, 4)
 
 // Traverse 16 row tiles per output tile before moving to the next output.
 // Keeping the stripe on the fast grid axis bounds the input working set.

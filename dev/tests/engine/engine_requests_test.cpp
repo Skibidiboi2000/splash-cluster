@@ -264,8 +264,7 @@ TEST(CancelledPromptIsReadOn) {
                              }});
       const std::vector<uint32_t> prompt(12001, 7);
       h.engine.submit(request(1, prompt));
-      h.runUntil([&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && h.engine.commandInFlight(); },
-                 "the prompt did not reach its third command");
+      h.runUntil("the prompt did not reach its third command", [&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && h.engine.commandInFlight(); });
       if (again == Again::Before) {
         h.engine.submit(request(2, prompt));
         static_cast<void>(h.engine.tick(h.now()));
@@ -303,11 +302,10 @@ TEST(CancelledPromptBesideACommandIsReadOn) {
   EngineRequest background = request(2, prompt);
   background.priority = RequestPriority::Background;
   h.engine.submit(background);
-  h.runUntil([&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && !h.engine.commandInFlight(); },
-             "the prompt did not read two commands");
+  h.runUntil("the prompt did not read two commands", [&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && !h.engine.commandInFlight(); });
   const auto hold = h.model.holdPrefillUntil = std::make_shared<std::atomic<bool>>(false);
   h.engine.submit(request(3, {9, 9, 9}));
-  h.runUntil([&] { return h.engine.commandInFlight(); }, "no command ran beside the prompt");
+  h.runUntil("no command ran beside the prompt", [&] { return h.engine.commandInFlight(); });
   // Every state the model may hold is taken.
   h.model.statesLacked = [] { return std::optional<uint32_t>(1); };
   h.model.deniedReservations = 1;
@@ -330,6 +328,49 @@ TEST(CancelledPromptBesideACommandIsReadOn) {
           "a prompt sent again did not read on where the cancelled one stopped");
 }
 
+// A prompt cancelled beside an image unit keeps its state until that unit ends, then ends once.
+TEST(CancelledPromptBesideAnImageUnitIsReadOn) {
+  test::EngineHarness h({.pages = 1024,
+                         .engine = {.prefillCheckpointTokens = 0},
+                         .shape = [](Executor &model) {
+                           test::commandShape(2048)(model);
+                           model.wholeSnapshots = true;
+                         }});
+  h.model.clock = [&] { return h.now(); };
+  h.engine.submit(request(1, std::vector<uint32_t>(100, 5)));
+  h.runUntilIdle();
+  const std::vector<uint32_t> prompt(12001, 7);
+  EngineRequest background = request(2, prompt);
+  background.priority = RequestPriority::Background;
+  h.engine.submit(background);
+  h.runUntil("the prompt did not read two commands", [&] { return h.engine.snapshot().scheduler.prefillRows >= 4096 && !h.engine.commandInFlight(); });
+  h.model.imageUnits[3] = 1;
+  h.model.commandTimes = [&](const BatchPlan &plan, std::span<const ModelBatchItem>) {
+    return test::CommandTimes{.wallMilliseconds = plan.images ? 1000.0 : 0.0};
+  };
+  h.engine.submit(request(3, {9, 9, 9}));
+  h.runUntil("no image unit ran", [&] { return h.engine.commandInFlight(); });
+  h.model.statesLacked = [] { return std::optional<uint32_t>(1); };
+  h.model.deniedReservations = 1;
+  const uint32_t snapshots = h.model.snapshots;
+  h.engine.cancel(2, h.now());
+  require(h.engine.commandInFlight() && h.model.snapshots == snapshots,
+          "a cancelled prompt's state was taken while an image unit was in flight");
+  h.engine.cancel(2, h.now());
+  require(h.engine.commandInFlight() && h.model.snapshots == snapshots &&
+              h.events.reasons.find(2) == h.events.reasons.end() &&
+              h.engine.snapshot().cancelled == 0,
+          "a repeated cancel bypassed the deferred end");
+  h.runUntilIdle();
+  require(h.engine.snapshot().cancelled == 1 && h.engine.snapshot().completed == 2,
+          "the cancelled prompt did not end exactly once after the image unit");
+  h.model.statesLacked = {};
+  h.engine.submit(request(4, prompt));
+  h.runUntilIdle();
+  require(h.events.starts.back() >= 4096 && h.events.starts.back() % 2048 == 0,
+          "a prompt sent again did not read on where the cancelled one stopped");
+}
+
 // A command whose result fails leaves no state, whoever ended its request.
 TEST(CancelledPromptOfAFailedCommandIsNotKept) {
   test::EngineHarness h({.pages = 1024,
@@ -342,7 +383,7 @@ TEST(CancelledPromptOfAFailedCommandIsNotKept) {
   h.model.nonFinitePrefills = {1};
   h.model.holdPrefillUntil = std::make_shared<std::atomic<bool>>(false);
   h.engine.submit(request(1, prompt));
-  h.runUntil([&] { return h.engine.commandInFlight(); }, "the prompt did not start");
+  h.runUntil("the prompt did not start", [&] { return h.engine.commandInFlight(); });
   h.engine.cancel(1, h.now());
   *h.model.holdPrefillUntil = true;
   h.runUntilIdle();
@@ -1647,7 +1688,7 @@ TEST(PixtralRestoreBoundary) {
   // the case where only the final row marker remains.
   for (uint32_t tail = 0; tail <= 4; ++tail) {
     test::EngineHarness h({.pages = 32});
-    ImageSpan image{44 + tail, 16, 8, 8, 0x1111, 0x2222};
+    ImageSpan image{45 + tail, 19, 8, 8, 0x1111, 0x2222};
     auto other = image;
     ++other.digestLo;
     const auto identity = [](const ImageSpan &span) {

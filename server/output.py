@@ -302,10 +302,6 @@ class OutputReader:
         self.parameter_names = set()
         self.argument_fragments = []
         self.parameter_count = 0
-        # For a bare argument object ("object"): its brace depth, and the
-        # state of the quote and escape that contains any call's opening.
-        self.object_depth = 0
-        self.quoted = self.escaped = False
         # The open parameter, None while its value is dropped.
         self.parameter_name = None
         self.value_types = None
@@ -427,7 +423,7 @@ class OutputReader:
             else f"call_{self.request_id}_{number}"
         )
         self.arguments_read = False
-        if syntax.arguments in ("json", "object"):
+        if syntax.arguments == "json":
             self.state = "body_open"
         elif syntax.arguments == "object":
             self.state = "header"
@@ -572,11 +568,7 @@ class OutputReader:
                 self._start_call(events)
             self._keep_call(arguments)
             self.text_visible = False
-        if self.syntax.arguments == "object":
-            # It ended at its matching brace: no call_close follows.
-            self._leave_call(events)
-        else:
-            self.state = "closing"
+        self.state = "closing"
 
     def _keep_call(self, arguments):
         function = {"name": self.function_name, "arguments": unmark(arguments)}
@@ -770,65 +762,12 @@ class OutputReader:
         close = self.syntax.name_close
         if len(self.pending) < len(close) and close.startswith(self.pending):
             return False
-        if (
-            not self.written_name or self.syntax.arguments == "object"
-        ) and not self.pending.startswith(close):
+        if not self.written_name and not self.pending.startswith(close):
             self._not_a_call(events)
             return True
         self.pending = self.pending.removeprefix(close)
-        if self.syntax.arguments == "object":
-            self.state = "object"
-            self.object_depth = 0
-            self.quoted = self.escaped = False
-        else:
-            self.state = "body_prefix"
+        self.state = "body_prefix"
         return True
-
-    def _read_object(self, events):
-        """A bare argument object ends at its matching brace, even when a
-        parallel call follows it without a separator."""
-        syntax = self.syntax
-        if not self.object_depth:
-            self.pending = self.pending.lstrip()
-            if not self.pending:
-                return False
-            if not self.pending.startswith("{"):
-                self._not_a_call(events)
-                return True
-            if self.streaming:
-                self._start_call(events)
-        # The next call's opening ends the object wherever it stands: after a
-        # quote the model left open no brace reads as the object's last. An
-        # opening a value spells as text is marked (SPELLED_TAG_MARK).
-        opening = self.pending.find(syntax.call_tag) if syntax.call_tag else -1
-        if opening >= 0:
-            body, held = self.pending[:opening], ""
-        else:
-            body, held = hold_partial(self.pending, syntax.call_tag)
-        for index, char in enumerate(body):
-            if self.escaped:
-                self.escaped = False
-            elif char == "\\" and self.quoted:
-                self.escaped = True
-            elif char == '"':
-                self.quoted = not self.quoted
-            elif not self.quoted and char == "{":
-                self.object_depth += 1
-            elif not self.quoted and char == "}":
-                self.object_depth -= 1
-                if not self.object_depth:
-                    self._emit_argument(self.pending[: index + 1], events)
-                    self.pending = self.pending[index + 1 :]
-                    self._finish_call(events)
-                    return True
-        else:
-            if body:
-                self._emit_argument(body, events)
-            self.pending = self.pending[len(body) :]
-            if opening >= 0:
-                self._finish_call(events)
-                return True
-        return False
 
     def _read_body_prefix(self, events):
         """Arguments stream if the object is laid out as the template writes it; any other is
@@ -967,11 +906,6 @@ class OutputReader:
             self.state == "body_open" and not self.written_name
         ):
             self._not_a_call(events)
-        elif self.state == "object":
-            text, self.pending = self.pending, ""
-            if text:
-                self._emit_argument(text, events)
-            self._finish_call(events)
         elif self.state in ("opened", "invoke"):
             self._open_arguments(events)
         elif self.state == "value":

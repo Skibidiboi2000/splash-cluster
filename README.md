@@ -179,7 +179,7 @@ listens on this Mac alone and asks for no key. To reach it from others, pass
 `--host 0.0.0.0` together with `--api-key`.
 
 
-## Upstream models
+## Models
 
 Splash automatically selects a matching DFlash2 draft for each model below.
 

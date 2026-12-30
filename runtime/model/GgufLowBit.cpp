@@ -28,6 +28,18 @@ float half(const uint8_t *at) noexcept { return static_cast<float>(load<__fp16>(
 // Seven stored signs and the eighth, which makes their count even.
 uint32_t signs7(uint32_t index) noexcept { return index | (uint32_t(std::popcount(index)) & 1u) << 7; }
 
+uint32_t xxsSignWord(uint32_t index) noexcept {
+  uint32_t word = 0;
+  for (uint32_t e = 0; e < 7; ++e)
+    if (index >> e & 1)
+      word ^= (1u << (16 * (e % 2) + 8 * ((e / 2) % 2) + 4 * (e / 4))) ^ (1u << 28);
+  return word;
+}
+
+uint32_t byteTurns(uint32_t x, uint32_t y) noexcept {
+  return (x & 0xFF) | ((y & 0xFF) << 8) | ((x & 0xFF00) << 8) | ((y & 0xFF00) << 16);
+}
+
 // `count` magnitudes, the bytes of grid entry `entry`, times `scale`, bit i of `signs` negating the i-th.
 void signedEntry(uint64_t entry, uint32_t count, uint32_t signs, float scale, float *values) noexcept {
   for (uint32_t i = 0; i < count; ++i) {
@@ -125,17 +137,14 @@ void decodeGroup(uint32_t type, const uint8_t *block, uint32_t j, float *values)
 
 // gguf_xxs_word of kernels/shared/gguf_repack.metal.
 void packXxsWord(const uint8_t *from, uint8_t *to) {
-  uint32_t native, word = 0;
-  std::memcpy(&native, from, 4);
-  for (uint32_t l = 0; l < 4; ++l) {
-    const uint32_t signs = signs7(native >> (7 * l) & 127);
-    uint32_t bit = native >> (28 + l) & 1;
-    word |= bit << l;
-    for (uint32_t step = 1; step < 8; ++step) {
-      bit ^= signs >> (step < 4 ? 2 * step : 2 * step - 7) & 1;
-      word |= bit << (4 * step + l);
-    }
-  }
+  const uint32_t native = load<uint32_t>(from);
+  uint32_t word = (xxsSignWord(native & 127) | (xxsSignWord(native >> 7 & 127) << 1) |
+                   (xxsSignWord(native >> 14 & 127) << 2) | (xxsSignWord(native >> 21 & 127) << 3)) &
+                  ~0xFu;
+  word |= native >> 28;
+  word ^= word << 4;
+  word ^= word << 8;
+  word ^= word << 16;
   std::memcpy(to, &word, 4);
 }
 
@@ -235,18 +244,22 @@ void packRow(uint32_t format, const uint8_t *row, uint32_t index, uint32_t colum
         packXxsWord(block + 66 + 4 * j, p0 + 8);
         break;
       case GGUF_FMT_IQ3S: {
-        // Word c: the grid indices of elements 4c.. and 16 + 4c.., the signs of the two, their ninth bits, the scale.
-        const uint8_t *grid = block + 2 + 8 * j;
-        const uint32_t high = block[66 + j], scale = block[106 + j / 2] >> (4 * (j % 2)) & 15u;
-        std::array<uint8_t, 32> slots;
-        for (uint32_t k = 0; k < 32; ++k) slots[quant_slot(k)] = block[74 + 4 * j + k / 8] >> (k % 8) & 1;
+        const uint32_t x = load<uint32_t>(block + 2 + 8 * j), y = load<uint32_t>(block + 6 + 8 * j);
+        const uint32_t first = byteTurns(x, y), second = byteTurns(x >> 16, y >> 16);
+        std::memcpy(p0, &first, 4);
+        std::memcpy(p0 + 4, &second, 4);
+        const uint32_t signNative = load<uint32_t>(block + 74 + 4 * j), high = block[66 + j];
+        const uint32_t scale = block[106 + j / 2] >> (4 * (j % 2)) & 15u;
+        uint32_t signWord = 0, ninth = 0;
         for (uint32_t c = 0; c < 4; ++c) {
-          uint32_t signs = 0;
-          for (uint32_t i = 0; i < 8; ++i) signs |= uint32_t(slots[8 * c + i]) << i;
-          const uint32_t word = grid[c] | uint32_t(grid[4 + c]) << 8 | signs << 16 | (high >> c & 1) << 24 |
-                                (high >> (4 + c) & 1) << 25 | scale << 26;
-          std::memcpy(p0 + 4 * c, &word, 4);
+          const uint32_t signs = (signNative >> (4 * c)) & 0x000F000Fu;
+          signWord |= ((signs | (signs >> 12)) & 0xFFu) << (8 * c);
+          const uint32_t h = (high >> c) & 0x11u;
+          ninth |= ((h | (h >> 3)) & 3u) << (2 * c);
         }
+        std::memcpy(p0 + 8, &signWord, 4);
+        const uint16_t out1 = uint16_t(ninth | (scale << 8));
+        std::memcpy(p1, &out1, sizeof(out1));
         break;
       }
       default: throw std::invalid_argument("not a format of planeFormat");

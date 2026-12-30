@@ -11,7 +11,9 @@ using namespace splash;
 
 namespace {
 
-void testCreationFailureJoinsStartedThreads() {
+constexpr std::string_view testArea = "threads";
+
+TEST(CreationFailureJoinsStartedThreads) {
   std::atomic<size_t> ran = 0;
   size_t creations = 0;
   const auto makeThread = [&](auto &&work) -> std::jthread {
@@ -32,10 +34,4 @@ void testCreationFailureJoinsStartedThreads() {
 
 } // namespace
 
-int main(int argc, char **argv) {
-  static constexpr test::TestCase kTests[] = {
-      {"testCreationFailureJoinsStartedThreads", testCreationFailureJoinsStartedThreads},
-  };
-  const test::TestGroup groups[] = {{"threads", kTests}};
-  return test::runTests("thread-helper", groups, argc, argv);
-}
+int main(int argc, char **argv) { return splash::test::runTests("thread-helper", argc, argv); }

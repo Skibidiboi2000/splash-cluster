@@ -83,7 +83,12 @@ class Tekken:
         "xhigh": "max",
         "max": "max",
     }
-    reasoning = {"thinks": False, "default": None, "efforts": ["low", "high", "max"]}
+    reasoning = {
+        "thinks": False,
+        "default": None,
+        "efforts": ["low", "high", "max"],
+        "off": False,
+    }
 
     def __init__(self, path: Path):
         mistral = MistralTokenizer.from_file(path)

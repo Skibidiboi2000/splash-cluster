@@ -907,7 +907,8 @@ bool specializedTo(const std::vector<uint32_t> &constants, std::initializer_list
   std::sort(want.begin(), want.end());
   const auto distinct = std::unique(want.begin(), want.end());
   std::fill(distinct, want.end(), distinct[-1]);
-  return constants == want;
+  // Down-column-tile and staged-only constants follow the format prefix.
+  return constants.size() >= want.size() && std::equal(want.begin(), want.end(), constants.begin());
 }
 
 // Whether a pass is the gate/up and down passes chained in one dispatch (MoeConfig::chainedPasses).
