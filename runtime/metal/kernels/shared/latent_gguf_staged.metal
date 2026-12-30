@@ -29,7 +29,7 @@ inline uint2 staged_signs(uint bits) {
 }
 // Those of a chunk's elements 0..3 (`four` 0) or 4..7 (1).
 template <class F> inline uint2 chunk_signs(typename F::Chunk q, uint four) {
-  if constexpr (is_same_v<F, FmtIQ3S>) return staged_signs(q >> (16u + 4u * four));
+  if constexpr (is_same_v<F, FmtIQ3S>) return staged_signs(q.signs >> (4u * four));
   else return (uint2(q.signs >> (2u * four), q.signs >> (2u * four + 4u)) & 0x00010001u) << 15;   // quant_xxs_negated
 }
 

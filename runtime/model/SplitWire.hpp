@@ -42,7 +42,7 @@ inline constexpr uint32_t kMagic = 0x5049504B; // "KPIP"
 // prompt's rows: a change of NemoTurns, its costs too, is one of the protocol.
 // Version 11 keeps states inside a step. Version 12 runs a lone NemoChonk
 // split's prompt command in six chunks instead of four.
-inline constexpr uint16_t kWireProto = 12;
+inline constexpr uint16_t kWireProto = 13;
 
 // A pass's op is its kind; the rest are the head's control messages.
 enum Op : uint16_t {

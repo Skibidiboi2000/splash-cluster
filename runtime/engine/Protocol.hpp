@@ -117,6 +117,8 @@ struct ProtocolLimits {
   // The pool of a span of two frames, a video's group (ImageSpan::pool), the
   // served tower's (ModelCapabilities::videoPool); 0 refuses such spans.
   uint32_t videoPool = 0;
+  // Whether a span holds a text token between two rows of an image's.
+  bool imageRowBreaks = false;
 };
 
 [[nodiscard]] std::optional<ProtocolIssue>

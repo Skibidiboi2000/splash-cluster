@@ -222,6 +222,13 @@ INKLING2_PATTERN = (
     r"(?i:'s|'t|'re|'ve|'m|'ll|'d)?"
     r"|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
 )
+# Tekken's: o200k's without contractions, a run of digits split by threes from its right.
+TEKKEN_NUM3_PATTERN = (
+    r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+"
+    r"|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*"
+    r"|\p{N}{1,3}(?=(?:\p{N}{3})*(?!\p{N}))|\p{N}{1,2}"
+    r"| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+"
+)
 # Each profile (tokenizer.ggml.pre) -> its patterns, in order; whether text is
 # NFC-normalized first; and whether its BPE takes a piece the vocabulary holds whole
 # before any merge (ignore_merges). llama4 is the converter's label of any o200k
@@ -232,6 +239,7 @@ TOKENIZER_PROFILES = {
     "flint": (FLINT_PATTERNS, False, False),
     "inkling2": ((INKLING2_PATTERN,), False, True),
     "llama4": ((INKLING2_PATTERN,), False, False),
+    "tekken-num3": ((TEKKEN_NUM3_PATTERN,), False, True),
 }
 # The token types (llama_token_type) of a byte-level BPE vocabulary.
 NORMAL_TOKEN = 1
@@ -567,14 +575,19 @@ def model_config(metadata, vision=None):
     if architecture.moe:
         # A pruned release keeps fewer than its family.
         fields["num_experts"] = "expert_count"
-    text = {name: layer_size(metadata, arch, key) for name, key in fields.items()}
+    stated = (
+        architecture.text_config(metadata, arch) if architecture.text_config else {}
+    )
+    text = {
+        name: stated[name] if name in stated else layer_size(metadata, arch, key)
+        for name, key in fields.items()
+    }
     text.update(
         num_hidden_layers=loaded_layers(metadata, arch),
         model_type=architecture.model_type,
         vocab_size=len(metadata.require("tokenizer.ggml.tokens", list)),
     )
-    if architecture.text_config is not None:
-        text.update(architecture.text_config(metadata, arch))
+    text.update(stated)
     if architecture.flat:
         return text
     config = {
@@ -621,15 +634,16 @@ def layer_pattern(metadata, arch, name):
 
 
 def layer_size(metadata, arch, name, layers=None):
-    """The positive size at the header's `name`, stated once or per loaded layer: the
-    one value that `layers`, by default all, share."""
+    """The positive size at the header's `name`, stated once or per layer: the one value
+    that `layers`, by default all the loaded ones, share."""
     key = f"{arch}.{name}"
     values = metadata.values.get(key)
     if type(values) is not list:
         return metadata.positive(key)
     count = loaded_layers(metadata, arch)
     shared = set()
-    if len(values) == count:
+    # An array may state the MTP layers' too.
+    if len(values) in (count, metadata.values[arch + ".block_count"]):
         chosen = range(count) if layers is None else layers
         shared = {values[layer] for layer in chosen}
     if len(shared) != 1 or type(size := shared.pop()) is not int or size <= 0:
@@ -840,15 +854,10 @@ def muse_glimmer_text_config(metadata, arch):
     }
 
 
-# The projector types of the towers Splash loads (ModelFamily.projector_type). An
-# earlier muse-glimmer does not load: its header cannot tell 1.0's tower from 1.5's, and
-# its patch embedding, two frames' summed, holds values BF16 does not.
+# The projector types of the towers Splash loads (ModelFamily.projector_type).
 QWEN_PROJECTOR = "qwen3vl_merger"
 INKLING_PROJECTOR = "inkling2v"
 PIXTRAL_PROJECTOR = "pixtral"
-# The projector types of the towers Splash loads (ModelFamily.projector_type). An
-# earlier muse-glimmer does not load: its header cannot tell 1.0's tower from 1.5's, and
-# its patch embedding, two frames' summed, holds values BF16 does not.
 MUSE_GLIMMER_PROJECTOR = "muse-glimmer-1.5"
 
 
@@ -957,29 +966,6 @@ def nemochonk_text_config(metadata, arch):
     }
 
 
-def pixtral_vision_config(vision):
-    """Pixtral's vision_config from a clip/pixtral mmproj GGUF header."""
-    if vision.require("clip.use_silu", bool) is not True:
-        raise ModelError("unsupported Pixtral GGUF activation")
-    patch = vision.positive("clip.vision.patch_size")
-    image_size = vision.positive("clip.vision.image_size")
-    if image_size % patch:
-        raise ModelError("invalid GGUF vision position grid")
-    return {
-        "model_type": "pixtral",
-        "num_hidden_layers": vision.positive("clip.vision.block_count"),
-        "hidden_size": vision.positive("clip.vision.embedding_length"),
-        "num_attention_heads": vision.positive("clip.vision.attention.head_count"),
-        "intermediate_size": vision.positive("clip.vision.feed_forward_length"),
-        "projection_dim": vision.positive("clip.vision.projection_dim"),
-        "patch_size": patch,
-        "spatial_merge_size": vision.positive("clip.vision.spatial_merge_size"),
-        "image_size": image_size,
-        "rope_theta": real(vision, "clip.rope.freq_base"),
-        "rms_norm_eps": real(vision, "clip.vision.attention.layer_norm_epsilon"),
-    }
-
-
 def muse_glimmer_vision_config(vision):
     """Muse Glimmer 1.5's vision_config as its config.json states it: its sizes from the
     projector's header, the rest as the projector's type fixes it."""
@@ -1011,6 +997,8 @@ def muse_glimmer_vision_config(vision):
     if vision.values.get("clip.use_gelu", True) is not True:
         raise ModelError("unsupported GGUF vision architecture")
     layers = result["num_hidden_layers"]
+    if layers > len(vision.tensors):
+        raise ModelError("invalid GGUF metadata: clip.vision.block_count")
     result.update(
         model_type="muse_glimmer_vision",
         hidden_act="gelu",
@@ -1032,10 +1020,40 @@ def muse_glimmer_vision_config(vision):
     return result
 
 
+def pixtral_vision_config(vision):
+    """A Pixtral tower's vision_config as Mistral 5's config.json states it."""
+    fields = {
+        "num_hidden_layers": "block_count",
+        "hidden_size": "embedding_length",
+        "num_attention_heads": "attention.head_count",
+        "intermediate_size": "feed_forward_length",
+        "patch_size": "patch_size",
+        "image_size": "image_size",
+    }
+    if vision.require("clip.use_silu", bool) is not True:
+        raise ModelError("unsupported GGUF vision architecture")
+    return {
+        name: vision.positive("clip.vision." + key) for name, key in fields.items()
+    } | {
+        "model_type": "pixtral",
+        "hidden_act": "silu",
+        "rope_theta": 10000.0,
+        "rms_norm_eps": real(vision, "clip.vision.attention.layer_norm_epsilon"),
+    }
+
+
 def projector_config(vision):
-    """The keys Muse Glimmer 1.5's config.json states of its adapter beside its
-    vision_config; none for another projector's."""
-    if projector_type(vision) != MUSE_GLIMMER_PROJECTOR:
+    """The keys a config.json states of its projector beside its vision_config: Mistral
+    5's and Muse Glimmer 1.5's; none for another's."""
+    kind = projector_type(vision)
+    if kind == PIXTRAL_PROJECTOR:
+        return {
+            "spatial_merge_size": vision.positive("clip.vision.spatial_merge_size"),
+            "projector_gelu_tanh_approximate": True,
+            "add_pre_mm_projector_layer_norm": "mm.input_norm.weight" in vision.tensors,
+            "adapter_bias": "mm.1.bias" in vision.tensors,
+        }
+    if kind != MUSE_GLIMMER_PROJECTOR:
         return {}
     adapter = vision.extents.get("mm.0.weight")
     if adapter is None or len(adapter) != 2:
@@ -1055,6 +1073,8 @@ def vision_config(vision):
         return pixtral_vision_config(vision)
     if kind == MUSE_GLIMMER_PROJECTOR:
         return muse_glimmer_vision_config(vision)
+    if kind == PIXTRAL_PROJECTOR:
+        return pixtral_vision_config(vision)
     if kind != QWEN_PROJECTOR or vision.require("clip.use_gelu", bool) is not True:
         raise ModelError("unsupported GGUF vision architecture")
     fields = {
@@ -1088,6 +1108,18 @@ def vision_config(vision):
 def processor_config(vision):
     """How the projector's tower takes images."""
     config = vision_config(vision)
+    normalization = {
+        "image_mean": vision.require("clip.vision.image_mean", list),
+        "image_std": vision.require("clip.vision.image_std", list),
+    }
+    if config.get("model_type") == "pixtral":
+        # As transformers' PixtralImageProcessor states it.
+        side = config["patch_size"]
+        return {
+            "patch_size": {"height": side, "width": side},
+            "size": {"longest_edge": config["image_size"]},
+            **normalization,
+        }
     if config.get("model_type") == "inkling2_vision":
         patch, temporal = config["native_patch_size"], {}
         merge = config["adapter_merge_size"]
@@ -1103,8 +1135,7 @@ def processor_config(vision):
         "patch_size": patch,
         **temporal,
         "merge_size": merge,
-        "image_mean": vision.require("clip.vision.image_mean", list),
-        "image_std": vision.require("clip.vision.image_std", list),
+        **normalization,
     }
 
 

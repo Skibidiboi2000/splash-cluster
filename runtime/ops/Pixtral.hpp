@@ -33,7 +33,7 @@ public:
   [[nodiscard]] std::array<metal::MetalBuffer, 8> scratchBuffers() const noexcept;
   void initializeConstants() const noexcept;
   void encode(metal::CommandGraph &graph, ImageGrid grid, const metal::MetalBuffer &pixels,
-              const metal::MetalBuffer &embeddings) const override;
+              const metal::MetalBuffer &embeddings, EncoderBlocks blocks) const override;
   static void inject(metal::CommandGraph &graph, const metal::MetalBuffer &rows, const metal::MetalBuffer &streams,
                      uint32_t start, uint32_t count);
 

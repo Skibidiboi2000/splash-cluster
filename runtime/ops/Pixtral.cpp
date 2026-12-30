@@ -48,7 +48,9 @@ void Pixtral::initializeConstants() const noexcept {
 }
 
 void Pixtral::encode(CommandGraph &graph, ImageGrid grid, const MetalBuffer &pixels,
-                     const MetalBuffer &embeddings) const {
+                     const MetalBuffer &embeddings, EncoderBlocks blocks) const {
+  if (blocks.first != 0 || blocks.end != 30)
+    throw std::invalid_argument("Pixtral's resident encoder takes one whole image");
   if (!grid.valid() || grid.height > maxSide || grid.width > maxSide || grid.patches() > patches_)
     throw std::invalid_argument("image exceeds Pixtral grid");
   const auto rows = static_cast<uint32_t>(grid.patches()), merged = grid.mergedTokens();

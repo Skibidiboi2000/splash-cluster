@@ -23,12 +23,11 @@ namespace splash::model {
 // The images, from a GGUF's metadata with what streams: the layers' first.
 struct GgufTargetPlan final {
   uint32_t layerImages = 0;
-  uint32_t firstMoeLayer = 0;
   std::function<std::vector<gguf::Image>(const GgufFile &, gguf::PlanOptions)> images;
 };
 // For families gguf::planImages plans; a family that plans its own declares an overload beside its layout.
 template <class Layout> [[nodiscard]] GgufTargetPlan ggufTargetPlan(const Layout &layout) {
-  return {layout.heldLayers(), layout.heldDenseLayers(), [layout](const GgufFile &file, gguf::PlanOptions options) {
+  return {layout.heldLayers(), [layout](const GgufFile &file, gguf::PlanOptions options) {
             return gguf::heldImages(gguf::planImages(file, Layout::ggufArchitecture, layout, options), layout);
           }};
 }

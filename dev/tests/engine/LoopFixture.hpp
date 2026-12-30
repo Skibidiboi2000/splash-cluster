@@ -199,7 +199,7 @@ struct LoopFixture {
   // (FdTransport). engine-sim's longest stand is 3 ticks. Past 100 idle
   // ticks in a row the cache's invariants are checked every 25th and at the
   // end: they pass over the whole cache, which such ticks leave as it was.
-  void run(const std::function<bool()> &done, std::string_view what, uint32_t steps = 100'000) {
+  void run(std::string_view what, const std::function<bool()> &done, uint32_t steps = 100'000) {
     constexpr uint32_t kStandingTicks = 1'000, kIdleTicks = 100, kIdleCheck = 25;
     uint32_t standing = 0, idle = 0;
     for (uint32_t step = 0; step < steps && !done(); ++step) {

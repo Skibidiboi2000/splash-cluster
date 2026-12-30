@@ -2409,7 +2409,7 @@ struct NemoChonk::Impl final {
     // Pixtral vision encoder and residual injection.
     if (encoder) {
       ops::Pixtral::inject(graph, batchReadout, text.streams, 0u, 1u);
-      encoder->encode(graph, {2u, 2u}, text.input, batchReadout);
+      encoder->encode(graph, {2u, 2u}, text.input, batchReadout, {0, 30});
     }
 
     backend.preparePipelines(graph.dispatches());
@@ -3560,7 +3560,7 @@ metal::CommandTicket NemoChonk::encodeImage(uint32_t lane, metal::CommandComplet
       if (!link->encode(image.grid.height, image.grid.width, bytes(image.pixels), bytes(image.embeddings)))
         logWarning("The split's stage: ", link->lost());
     });
-  } else impl_->encoder->encode(graph, staged.front().grid, staged.front().pixels, staged.front().embeddings);
+  } else impl_->encoder->encode(graph, staged.front().grid, staged.front().pixels, staged.front().embeddings, {0, 30});
   return impl_->backend.submitCommandAsync(graph.command(), std::move(completion));
 }
 
@@ -3873,7 +3873,7 @@ std::vector<uint8_t> NemoChonk::encodeStageImage(uint32_t height, uint32_t width
   std::vector<uint8_t> embeddings(uint64_t{height / 2} * (width / 2) * Impl::rowBytes);
   const auto output = shared(impl_->backend, embeddings.size(), "image embeddings");
   CommandGraph graph;
-  impl_->encoder->encode(graph, grid, input, output);
+  impl_->encoder->encode(graph, grid, input, output, {0, 30});
   auto command = impl_->backend.submitCommandAsync(graph.command());
   turn.unlock();
   static_cast<void>(command.wait());

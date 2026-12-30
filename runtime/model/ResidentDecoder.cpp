@@ -95,7 +95,7 @@ public:
       fn(results);
     }
     if (finish) finish(results);
-    timing.wallMilliseconds = awakeMilliseconds() - started;
+    timing.wallMilliseconds = awakeMilliseconds() - started - imageEncodeMilliseconds;
     uint64_t consumed = 0;
     for (const auto &r : results) consumed += r.consumedPromptTokens;
     if (consumed) {
@@ -113,6 +113,7 @@ public:
   ModelTelemetry &telemetry;
   double started = awakeMilliseconds();
   double extraGpuSeconds = 0;
+  double imageEncodeMilliseconds = 0.0;
   bool hadAnyCommand = false;
   CommandSample timing;
   std::vector<ModelStepResult> results;
@@ -804,7 +805,7 @@ std::unique_ptr<ModelBatchTicket> ResidentDecoder::submit(const BatchPlan &plan,
                 [this, lane, began, raw = step.get()](std::vector<ModelStepResult> &) {
                   model_.finishImage(lane);
                   ++telemetry_.imageEncodes;
-                  raw->timing.imageEncodeMilliseconds += awakeMilliseconds() - *began;
+                  raw->imageEncodeMilliseconds += awakeMilliseconds() - *began;
                 },
         });
       }
