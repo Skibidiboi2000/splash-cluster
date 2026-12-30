@@ -61,8 +61,15 @@ inline float2 staged_group(typename F::Payload w, typename F::Meta m, threadgrou
     for (ushort c = 0; c < 4; ++c) {
       const auto q = F::chunk(w, c);
       const uint2 words = F::words(q);
-      v[c] = as_type<half4>(grid[words.x] ^ chunk_signs<F>(q, 0u));
-      v[4 + c] = as_type<half4>(grid[words.y] ^ chunk_signs<F>(q, 1u));
+      if constexpr (is_same_v<F, FmtIQ3S>) {
+        v[c] = as_type<half4>(grid[words.x] ^ chunk_signs<F>(q, 0u));
+        v[4 + c] = as_type<half4>(grid[words.y] ^ chunk_signs<F>(q, 1u));
+      } else {
+        half4 lo = as_type<half4>(grid[words.x]), hi = as_type<half4>(grid[words.y]);
+        quant_grid_signs<F>(q, lo, hi);
+        v[c] = lo;
+        v[4 + c] = hi;
+      }
     }
     return F::coef(m, F::chunk(w, 0)).s;
   }

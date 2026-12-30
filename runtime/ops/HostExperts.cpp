@@ -35,7 +35,7 @@ struct Signs final {
 constexpr Signs xxsSigns(uint32_t first) {
   Signs s;
   for (uint32_t e = 0; e < 32; ++e) {
-    const uint32_t c = (e & 15) >> 2, at = 8 * (c & 1) + (c >> 1) + 4 * ((e >> 1) & 1) + 2 * (e >> 4) + 16 * (e & 1);
+    const uint32_t c = (e & 15) >> 2, at = 4 * (c & 1) + (c >> 1) + 8 * ((e >> 1) & 1) + 2 * (e >> 4) + 16 * (e & 1);
     s.byte[e] = uint8_t(first + at / 8);
     s.bit[e] = uint8_t(1u << (at % 8));
   }
@@ -132,17 +132,21 @@ struct IQ2S final {
 struct IQ3S final {
   static constexpr uint32_t format = GGUF_FMT_IQ3S;
   static constexpr Signs signs = iq3sSigns();
-  static Group load(const uint8_t *p, const uint8_t *) noexcept {
+  static Group load(const uint8_t *p, const uint8_t *q) noexcept {
     Group g;
-    uint32_t words[4];
-    std::memcpy(words, p, 16);
+    uint16_t high;
+    std::memcpy(&high, q, sizeof(high));
+    uint8_t signs[16] = {};
     for (uint32_t c = 0; c < 4; ++c) {
-      const uint32_t w = words[c];
-      g.words[c] = kIQ3SGrid[(w & 0xFF) | ((w >> 16) & 0x100)];
-      g.words[4 + c] = kIQ3SGrid[((w >> 8) & 0xFF) | ((w >> 17) & 0x100)];
+      uint16_t grid;
+      std::memcpy(&grid, p + 2 * c, sizeof(grid));
+      const uint32_t ninth = (high >> (2 * c)) & 3;
+      g.words[c] = kIQ3SGrid[(grid & 0xFF) | ((ninth & 1) << 8)];
+      g.words[4 + c] = kIQ3SGrid[((grid >> 8) & 0xFF) | ((ninth & 2) << 7)];
+      signs[4 * c + 2] = p[8 + c];
     }
-    g.low = g.high = float(1 + 2 * ((words[0] >> 26) & 15));
-    g.bytes = vld1q_u8(p);
+    g.low = g.high = float(1 + 2 * ((high >> 8) & 15));
+    g.bytes = vld1q_u8(signs);
     return g;
   }
 };
